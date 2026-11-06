@@ -39,6 +39,10 @@ app.use("/api/estabelecimentos", estabelecimentosRoutes);
 app.use("/api/entregadores", entregadoresRoutes);
 app.use("/api/entregas", entregasRoutes);
 
+app.get("/api/health", (req, res) => {
+  res.status(200).json({ status: "ok" });
+});
+
 app.get("/api/rota-protegida", authMiddleware, (req, res) => {
   res.status(200).json({
     mensagem: "Acesso autorizado! Você está autenticado.",

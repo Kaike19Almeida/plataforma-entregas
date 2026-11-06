@@ -1,0 +1,102 @@
+CREATE DATABASE IF NOT EXISTS rota_conecta
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_general_ci;
+
+USE rota_conecta;
+
+CREATE TABLE IF NOT EXISTS usuarios (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  nome VARCHAR(120) NOT NULL,
+  email VARCHAR(150) NOT NULL,
+  senha_hash VARCHAR(255) NOT NULL,
+  telefone VARCHAR(20) DEFAULT NULL,
+  tipo ENUM('estabelecimento', 'entregador', 'admin') NOT NULL,
+  ativo TINYINT(1) DEFAULT 1,
+  criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  atualizado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY email (email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+CREATE TABLE IF NOT EXISTS estabelecimentos (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  usuario_id INT UNSIGNED NOT NULL,
+  nome_fantasia VARCHAR(150) NOT NULL,
+  cnpj VARCHAR(18) DEFAULT NULL,
+  endereco VARCHAR(255) NOT NULL,
+  latitude DECIMAL(10,7) DEFAULT NULL,
+  longitude DECIMAL(10,7) DEFAULT NULL,
+  criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY usuario_id (usuario_id),
+  CONSTRAINT fk_estabelecimentos_usuario
+    FOREIGN KEY (usuario_id) REFERENCES usuarios (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+CREATE TABLE IF NOT EXISTS entregadores (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  usuario_id INT UNSIGNED NOT NULL,
+  tipo_veiculo VARCHAR(40) NOT NULL,
+  placa VARCHAR(10) DEFAULT NULL,
+  disponivel TINYINT(1) DEFAULT 0,
+  latitude DECIMAL(10,7) DEFAULT NULL,
+  longitude DECIMAL(10,7) DEFAULT NULL,
+  criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY usuario_id (usuario_id),
+  CONSTRAINT fk_entregadores_usuario
+    FOREIGN KEY (usuario_id) REFERENCES usuarios (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+CREATE TABLE IF NOT EXISTS entregas (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  estabelecimento_id INT UNSIGNED NOT NULL,
+  entregador_id INT UNSIGNED DEFAULT NULL,
+  cliente_nome VARCHAR(120) NOT NULL,
+  cliente_telefone VARCHAR(20) DEFAULT NULL,
+  endereco_coleta VARCHAR(255) NOT NULL,
+  coleta_latitude DECIMAL(10,7) DEFAULT NULL,
+  coleta_longitude DECIMAL(10,7) DEFAULT NULL,
+  endereco_entrega VARCHAR(255) NOT NULL,
+  entrega_latitude DECIMAL(10,7) DEFAULT NULL,
+  entrega_longitude DECIMAL(10,7) DEFAULT NULL,
+  distancia_km DECIMAL(8,2) DEFAULT NULL,
+  valor_total DECIMAL(10,2) NOT NULL,
+  valor_entregador DECIMAL(10,2) NOT NULL,
+  status ENUM(
+    'pendente',
+    'procurando_entregador',
+    'em_andamento',
+    'coletada',
+    'entregue',
+    'cancelada'
+  ) DEFAULT 'pendente',
+  criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  atualizado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_entregas_estabelecimento (estabelecimento_id),
+  KEY idx_entregas_entregador (entregador_id),
+  KEY idx_entregas_status (status),
+  CONSTRAINT fk_entregas_estabelecimento
+    FOREIGN KEY (estabelecimento_id) REFERENCES estabelecimentos (id),
+  CONSTRAINT fk_entregas_entregador
+    FOREIGN KEY (entregador_id) REFERENCES entregadores (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+CREATE TABLE IF NOT EXISTS ofertas_entrega (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  entrega_id INT UNSIGNED NOT NULL,
+  entregador_id INT UNSIGNED NOT NULL,
+  status ENUM('enviada', 'aceita', 'recusada', 'expirada') DEFAULT 'enviada',
+  enviada_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  expira_em TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY oferta_unica (entrega_id, entregador_id),
+  KEY idx_ofertas_entregador (entregador_id),
+  CONSTRAINT fk_ofertas_entrega
+    FOREIGN KEY (entrega_id) REFERENCES entregas (id) ON DELETE CASCADE,
+  CONSTRAINT fk_ofertas_entregador
+    FOREIGN KEY (entregador_id) REFERENCES entregadores (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

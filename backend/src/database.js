@@ -12,6 +12,9 @@ const conexao = mysql.createPool({
   user: process.env.DB_USER || process.env.MYSQLUSER,
   password: process.env.DB_PASSWORD ?? process.env.MYSQLPASSWORD,
   database: process.env.DB_NAME || process.env.MYSQLDATABASE,
+  ...(process.env.DB_SSL === "true"
+    ? { ssl: { minVersion: "TLSv1.2", rejectUnauthorized: true } }
+    : {}),
   waitForConnections: true,
   connectionLimit: 10,
 });
