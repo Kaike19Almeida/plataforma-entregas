@@ -26,6 +26,15 @@ provedor especializado de verificação, com os requisitos de privacidade,
 segurança e retenção definidos. Não use dados reais de documentos na
 demonstração.
 
+## Consulta administrativa de entregas
+
+Usuários autenticados com o tipo `admin` podem consultar uma tabela com as
+entregas mais recentes, incluindo data, status, identificador, estabelecimento
+solicitante e entregador atribuído. A consulta carrega até 100 registros por
+vez; a interface permite filtrar por período e status, navegar pelas páginas
+de resultados e desligar a atualização automática. Cada linha corresponde a
+uma entrega; não há agrupamento nem campo de quantidade nesta versão.
+
 ## Variáveis para publicação
 
 - API (`backend`): `PORT`, `JWT_SECRET`, `CORS_ORIGINS` e as variáveis de banco.

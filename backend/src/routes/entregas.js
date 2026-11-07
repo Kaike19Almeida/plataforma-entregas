@@ -203,9 +203,11 @@ router.get("/", ...acesso, async (req, res) => {
               d.coleta_latitude, d.coleta_longitude, d.endereco_entrega,
               d.entrega_latitude, d.entrega_longitude, d.distancia_km,
               d.valor_total, d.valor_entregador, d.status, d.criado_em,
-              d.atualizado_em, e.nome_fantasia
+              d.atualizado_em, e.nome_fantasia, ur.nome AS entregador_nome
        FROM entregas d
        INNER JOIN estabelecimentos e ON e.id = d.estabelecimento_id
+       LEFT JOIN entregadores r ON r.id = d.entregador_id
+       LEFT JOIN usuarios ur ON ur.id = r.usuario_id
        ${filtro}
        ORDER BY d.criado_em DESC
        LIMIT 100`,

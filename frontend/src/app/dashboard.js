@@ -12,6 +12,16 @@ const STATUS_LABELS = {
   entregue: "Entregue",
   cancelada: "Cancelada",
 };
+const PERIODOS_ADMIN = [
+  { valor: "15", rotulo: "15 minutos" },
+  { valor: "30", rotulo: "30 minutos" },
+  { valor: "60", rotulo: "1 hora" },
+  { valor: "120", rotulo: "2 horas" },
+  { valor: "180", rotulo: "3 horas" },
+  { valor: "240", rotulo: "4 horas" },
+  { valor: "todos", rotulo: "Todo o histórico carregado" },
+];
+const LINHAS_POR_PAGINA = 30;
 
 async function requisitar(caminho, opcoes = {}) {
   const token = window.localStorage.getItem("token");
@@ -68,6 +78,16 @@ function formatarDistancia(valor) {
   })} km`;
 }
 
+function formatarDataHora(valor) {
+  const data = new Date(valor);
+  return Number.isNaN(data.getTime())
+    ? "Data indisponível"
+    : data.toLocaleString("pt-BR", {
+      dateStyle: "short",
+      timeStyle: "short",
+    });
+}
+
 function linkWaze(endereco) {
   const parametros = new URLSearchParams({
     q: endereco,
@@ -84,17 +104,17 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
   const [ocupado, setOcupado] = useState("");
   const [erro, setErro] = useState("");
   const [mensagem, setMensagem] = useState("");
+  const [atualizacaoAutomatica, setAtualizacaoAutomatica] = useState(true);
+  const [periodoAdmin, setPeriodoAdmin] = useState("60");
+  const [statusAdmin, setStatusAdmin] = useState("todos");
+  const [paginaAdmin, setPaginaAdmin] = useState(1);
+  const [agoraAdmin, setAgoraAdmin] = useState(null);
   const entregador = usuario.tipo === "entregador";
 
   const atualizarPainel = useCallback(async () => {
-    if (usuario.tipo === "admin") {
-      setCarregando(false);
-      return;
-    }
-
     setErro("");
     try {
-      if (usuario.tipo === "estabelecimento") {
+      if (usuario.tipo === "admin" || usuario.tipo === "estabelecimento") {
         const dados = await requisitar("/api/entregas");
         setEntregas(dados.entregas);
       } else {
@@ -116,12 +136,27 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
 
   useEffect(() => {
     const primeiraAtualizacao = window.setTimeout(atualizarPainel, 0);
-    const intervalo = window.setInterval(atualizarPainel, 20000);
+    const intervalo = usuario.tipo !== "admin" || atualizacaoAutomatica
+      ? window.setInterval(atualizarPainel, 20000)
+      : null;
     return () => {
       window.clearTimeout(primeiraAtualizacao);
-      window.clearInterval(intervalo);
+      if (intervalo) {
+        window.clearInterval(intervalo);
+      }
     };
-  }, [atualizarPainel]);
+  }, [atualizarPainel, atualizacaoAutomatica, usuario.tipo]);
+
+  useEffect(() => {
+    if (usuario.tipo !== "admin") {
+      return undefined;
+    }
+
+    const atualizarRelogio = () => setAgoraAdmin(Date.now());
+    atualizarRelogio();
+    const intervalo = window.setInterval(atualizarRelogio, 20000);
+    return () => window.clearInterval(intervalo);
+  }, [usuario.tipo]);
 
   async function executarAcao(chave, acao, sucesso) {
     setOcupado(chave);
@@ -245,6 +280,28 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
   const localizacaoCompleta =
     perfil?.latitude !== null && perfil?.latitude !== undefined &&
     perfil?.longitude !== null && perfil?.longitude !== undefined;
+  const entregasAdminFiltradas = usuario.tipo === "admin"
+    ? entregas.filter((entrega) => {
+      const correspondeStatus =
+        statusAdmin === "todos" || entrega.status === statusAdmin;
+      const periodoMinutos = Number(periodoAdmin);
+      const criadoEm = new Date(entrega.criado_em).getTime();
+      const correspondePeriodo =
+        periodoAdmin === "todos" ||
+        (agoraAdmin !== null && Number.isFinite(criadoEm) &&
+          agoraAdmin >= criadoEm &&
+          agoraAdmin - criadoEm <= periodoMinutos * 60 * 1000);
+      return correspondeStatus && correspondePeriodo;
+    })
+    : [];
+  const totalPaginasAdmin = Math.max(
+    1,
+    Math.ceil(entregasAdminFiltradas.length / LINHAS_POR_PAGINA)
+  );
+  const entregasPaginaAdmin = entregasAdminFiltradas.slice(
+    (paginaAdmin - 1) * LINHAS_POR_PAGINA,
+    paginaAdmin * LINHAS_POR_PAGINA
+  );
 
   return (
     <div className={styles.dashboard}>
@@ -263,11 +320,140 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
       </header>
 
       {usuario.tipo === "admin" ? (
-        <section className={styles.panel}>
-          <p className={styles.eyebrow}>PAINEL ADMINISTRATIVO</p>
-          <h1>Olá, {usuario.nome}.</h1>
-          <p>As ferramentas de administração ainda não estão disponíveis nesta etapa.</p>
-        </section>
+        <>
+          <section className={styles.welcome}>
+            <div>
+              <p className={styles.eyebrow}>PAINEL ADMINISTRATIVO</p>
+              <h1>Consulta de entregas</h1>
+              <p>Acompanhe os serviços cadastrados na plataforma.</p>
+            </div>
+            <button
+              className={styles.refreshButton}
+              disabled={carregando}
+              onClick={atualizarPainel}
+              type="button"
+            >
+              {carregando ? "Atualizando..." : "Atualizar agora"}
+            </button>
+          </section>
+
+          <div className={styles.noticeArea} aria-live="polite">
+            {erro && <p className={styles.error} role="alert">{erro}</p>}
+          </div>
+
+          <section className={`${styles.panel} ${styles.adminPanel}`}>
+            <div className={styles.adminToolbar}>
+              <label>
+                <span>Período</span>
+                <select
+                  onChange={(evento) => {
+                    setPeriodoAdmin(evento.target.value);
+                    setPaginaAdmin(1);
+                  }}
+                  value={periodoAdmin}
+                >
+                  {PERIODOS_ADMIN.map((periodo) => (
+                    <option key={periodo.valor} value={periodo.valor}>
+                      {periodo.rotulo}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span>Status</span>
+                <select
+                  onChange={(evento) => {
+                    setStatusAdmin(evento.target.value);
+                    setPaginaAdmin(1);
+                  }}
+                  value={statusAdmin}
+                >
+                  <option value="todos">Todos os status</option>
+                  {Object.entries(STATUS_LABELS).map(([valor, rotulo]) => (
+                    <option key={valor} value={valor}>{rotulo}</option>
+                  ))}
+                </select>
+              </label>
+              <label className={styles.autoRefresh}>
+                <input
+                  checked={atualizacaoAutomatica}
+                  onChange={(evento) => setAtualizacaoAutomatica(evento.target.checked)}
+                  type="checkbox"
+                />
+                <span>Atualizar automaticamente</span>
+              </label>
+            </div>
+
+            <p className={styles.tableSummary} aria-live="polite">
+              Exibindo {entregasAdminFiltradas.length} entrega(s) filtrada(s);
+              {" "}a consulta carrega até 100 registros recentes.
+            </p>
+
+            <div className={styles.tableScroll}>
+              <table className={styles.adminTable}>
+                <thead>
+                  <tr>
+                    <th scope="col">Quando</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Nº da entrega</th>
+                    <th scope="col">Solicitante</th>
+                    <th scope="col">Entregador</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {entregasPaginaAdmin.map((entrega) => (
+                    <tr key={entrega.id}>
+                      <td>{formatarDataHora(entrega.criado_em)}</td>
+                      <td>
+                        <span className={`${styles.statusBadge} ${styles[`status_${entrega.status}`] || ""}`}>
+                          {STATUS_LABELS[entrega.status] || entrega.status}
+                        </span>
+                      </td>
+                      <td>#{entrega.id}</td>
+                      <td>{entrega.nome_fantasia}</td>
+                      <td>{entrega.entregador_nome || "—"}</td>
+                    </tr>
+                  ))}
+                  {!entregasPaginaAdmin.length && (
+                    <tr>
+                      <td className={styles.tableEmpty} colSpan={5}>
+                        {carregando
+                          ? "Carregando entregas..."
+                          : "Nenhuma entrega encontrada para esses filtros."}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className={styles.tablePagination}>
+              <span>
+                {entregasAdminFiltradas.length
+                  ? `Página ${paginaAdmin} de ${totalPaginasAdmin}`
+                  : "Sem resultados"}
+              </span>
+              <div>
+                <button
+                  className={styles.refreshButton}
+                  disabled={paginaAdmin <= 1}
+                  onClick={() => setPaginaAdmin((pagina) => pagina - 1)}
+                  type="button"
+                >
+                  Anterior
+                </button>
+                <button
+                  className={styles.refreshButton}
+                  disabled={paginaAdmin >= totalPaginasAdmin}
+                  onClick={() => setPaginaAdmin((pagina) => pagina + 1)}
+                  type="button"
+                >
+                  Próxima
+                </button>
+              </div>
+            </div>
+          </section>
+        </>
       ) : (
         <>
           <section className={styles.welcome}>

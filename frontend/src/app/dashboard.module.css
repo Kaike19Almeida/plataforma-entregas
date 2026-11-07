@@ -127,6 +127,162 @@
   box-shadow: 0 12px 35px rgba(28, 53, 89, 0.05);
 }
 
+.adminPanel {
+  padding: 18px 0 0;
+  overflow: hidden;
+}
+
+.adminToolbar {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 0 24px 18px;
+}
+
+.adminToolbar > label:not(.autoRefresh) {
+  display: grid;
+  gap: 6px;
+  color: #56647a;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.adminToolbar select {
+  min-width: 180px;
+  min-height: 40px;
+  padding: 0 30px 0 10px;
+  border: 1px solid #dce3ed;
+  border-radius: 8px;
+  background: #fff;
+  color: #344158;
+  font: inherit;
+  font-size: 13px;
+}
+
+.autoRefresh {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  gap: 8px;
+  color: #56647a;
+  font-size: 12px;
+}
+
+.autoRefresh input {
+  width: 16px;
+  height: 16px;
+  accent-color: #1769e0;
+}
+
+.tableSummary {
+  margin: 0;
+  padding: 0 24px 12px;
+  color: #77849a;
+  font-size: 12px;
+}
+
+.tableScroll {
+  overflow-x: auto;
+  border-top: 1px solid #edf0f5;
+}
+
+.adminTable {
+  width: 100%;
+  border-collapse: collapse;
+  color: #56647a;
+  font-size: 13px;
+  text-align: left;
+}
+
+.adminTable th,
+.adminTable td {
+  padding: 14px 16px;
+  border-bottom: 1px solid #edf0f5;
+  vertical-align: middle;
+}
+
+.adminTable th {
+  background: #fafbfd;
+  color: #77849a;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.adminTable td:nth-child(3) {
+  color: #344158;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.adminTable td:nth-child(4),
+.adminTable td:nth-child(5) {
+  min-width: 150px;
+}
+
+.statusBadge {
+  display: inline-block;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: #eef4ff;
+  color: #245da8;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.status_procurando_entregador,
+.status_pendente {
+  background: #fff7e6;
+  color: #946200;
+}
+
+.status_em_andamento {
+  background: #eaf2ff;
+  color: #245da8;
+}
+
+.status_coletada {
+  background: #e9f4ff;
+  color: #14618a;
+}
+
+.status_entregue {
+  background: #eaf7ef;
+  color: #167447;
+}
+
+.status_cancelada {
+  background: #fff1f0;
+  color: #b42318;
+}
+
+.adminTable .tableEmpty {
+  padding: 28px 16px;
+  color: #77849a;
+  text-align: center;
+}
+
+.tablePagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 24px;
+  color: #77849a;
+  font-size: 12px;
+}
+
+.tablePagination > div {
+  display: flex;
+  gap: 8px;
+}
+
+.tablePagination button {
+  min-height: 36px;
+}
+
 .panelTitle {
   align-items: flex-start;
   gap: 18px;
@@ -370,6 +526,36 @@
 
   .panelTitle {
     flex-direction: column;
+  }
+
+  .adminPanel {
+    padding: 16px 0 0;
+  }
+
+  .adminToolbar {
+    align-items: stretch;
+    flex-direction: column;
+    padding: 0 18px 16px;
+  }
+
+  .adminToolbar select {
+    width: 100%;
+  }
+
+  .tableSummary {
+    padding-right: 18px;
+    padding-left: 18px;
+  }
+
+  .adminTable {
+    min-width: 720px;
+  }
+
+  .tablePagination {
+    align-items: flex-start;
+    flex-direction: column;
+    padding-right: 18px;
+    padding-left: 18px;
   }
 
   .availability {
