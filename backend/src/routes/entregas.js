@@ -5,6 +5,11 @@ const autorizarTipo = require("../middlewares/autorizarTipo");
 const { lerCoordenada } = require("../utils/localizacao");
 const { normalizarParadas } = require("../utils/paradas");
 const {
+  gerarCodigoEntrega,
+  hashCodigoEntrega,
+  codigoEntregaValido,
+} = require("../utils/codigoEntrega");
+const {
   calcularPrecoInformado,
   validarValorInformado,
 } = require("../services/precos");
@@ -178,19 +183,29 @@ router.post("/", ...acesso, async (req, res) => {
           preco.valor_entregador,
         ]
       );
+      const codigosConfirmacao = [];
       for (const [indice, parada] of destinos.paradas.entries()) {
-        await transacao.query(
+        const codigo = gerarCodigoEntrega();
+        const [insercaoParada] = await transacao.query(
           `INSERT INTO entregas_paradas
-            (entrega_id, ordem, cliente_nome, cliente_telefone, endereco)
-           VALUES (?, ?, ?, ?, ?)`,
+            (entrega_id, ordem, cliente_nome, cliente_telefone, endereco,
+             codigo_entrega_hash)
+           VALUES (?, ?, ?, ?, ?, ?)`,
           [
             insercao.insertId,
             indice + 1,
             parada.cliente_nome,
             parada.cliente_telefone,
             parada.endereco,
+            hashCodigoEntrega(codigo),
           ]
         );
+        codigosConfirmacao.push({
+          parada_id: insercaoParada.insertId,
+          ordem: indice + 1,
+          cliente_nome: parada.cliente_nome,
+          codigo,
+        });
       }
 
       const oferta = await criarProximaOferta(transacao, {
@@ -200,7 +215,7 @@ router.post("/", ...acesso, async (req, res) => {
         coleta_latitude: estabelecimento.latitude,
         coleta_longitude: estabelecimento.longitude,
       });
-      return { id: insercao.insertId, oferta };
+      return { id: insercao.insertId, oferta, codigosConfirmacao };
     });
 
     await notificarNovaOferta(resultado.oferta, resultado.id);
@@ -228,6 +243,7 @@ router.post("/", ...acesso, async (req, res) => {
         ...preco,
         status: "procurando_entregador",
         oferta_enviada: Boolean(resultado.oferta),
+        codigos_confirmacao: resultado.codigosConfirmacao,
       },
     });
   } catch (erro) {
@@ -262,7 +278,9 @@ router.get("/", ...acesso, async (req, res) => {
               d.cliente_nome, d.cliente_telefone, d.endereco_coleta,
               d.coleta_latitude, d.coleta_longitude, d.endereco_entrega,
               d.entrega_latitude, d.entrega_longitude, d.distancia_km,
-              d.valor_total, d.valor_entregador, d.status, d.criado_em,
+              d.valor_total, d.valor_entregador,
+              d.pagamento_entregador_status, d.pagamento_entregador_metodo,
+              d.pagamento_entregador_pago_em, d.status, d.criado_em,
               d.atualizado_em, e.nome_fantasia, ur.nome AS entregador_nome
        FROM entregas d
        INNER JOIN estabelecimentos e ON e.id = d.estabelecimento_id
@@ -402,6 +420,158 @@ router.post("/:id/buscar-entregador", ...acesso, async (req, res) => {
   }
 });
 
+router.patch("/:id/pagamento", ...acesso, async (req, res) => {
+  if (req.usuario.tipo !== "estabelecimento" && req.usuario.tipo !== "admin") {
+    return res.status(403).json({
+      mensagem: "Somente o estabelecimento ou um administrador pode registrar o repasse.",
+    });
+  }
+  const entregaId = Number(req.params.id);
+  const { status, metodo } = req.body || {};
+  if (!Number.isSafeInteger(entregaId) || entregaId <= 0) {
+    return res.status(400).json({ mensagem: "Identificador de entrega inválido." });
+  }
+  if (
+    !["pago", "pendente"].includes(status) ||
+    (status === "pago" && !["pix", "dinheiro"].includes(metodo)) ||
+    (status === "pendente" && metodo !== undefined && metodo !== null)
+  ) {
+    return res.status(400).json({
+      mensagem: "Informe um status válido e, ao registrar como pago, escolha Pix ou dinheiro.",
+    });
+  }
+
+  try {
+    const resultado = await comTransacao(async (transacao) => {
+      const [entregas] = await transacao.query(
+        `SELECT d.status, d.pagamento_entregador_status,
+                e.usuario_id AS usuario_estabelecimento_id
+         FROM entregas d
+         INNER JOIN estabelecimentos e ON e.id = d.estabelecimento_id
+         WHERE d.id = ? FOR UPDATE`,
+        [entregaId]
+      );
+      if (!entregas.length) {
+        return { erro: "nao_encontrada" };
+      }
+      const entrega = entregas[0];
+      if (
+        req.usuario.tipo === "estabelecimento" &&
+        Number(entrega.usuario_estabelecimento_id) !== Number(req.usuario.id)
+      ) {
+        return { erro: "sem_permissao" };
+      }
+      if (status === "pago" && entrega.status !== "entregue") {
+        return { erro: "entrega_nao_concluida" };
+      }
+
+      await transacao.query(
+        `UPDATE entregas
+         SET pagamento_entregador_status = ?,
+             pagamento_entregador_metodo = ?,
+             pagamento_entregador_pago_em = ?
+         WHERE id = ?`,
+        [
+          status,
+          status === "pago" ? metodo : null,
+          status === "pago" ? new Date() : null,
+          entregaId,
+        ]
+      );
+      return { status, metodo: status === "pago" ? metodo : null };
+    });
+
+    if (resultado.erro === "nao_encontrada") {
+      return res.status(404).json({ mensagem: "Entrega não encontrada." });
+    }
+    if (resultado.erro === "sem_permissao") {
+      return res.status(403).json({ mensagem: "Você não tem acesso a esta entrega." });
+    }
+    if (resultado.erro === "entrega_nao_concluida") {
+      return res.status(409).json({
+        mensagem: "O repasse só pode ser registrado depois que a entrega for concluída.",
+      });
+    }
+    return res.json({
+      mensagem: "Registro do repasse atualizado.",
+      pagamento_entregador_status: resultado.status,
+      pagamento_entregador_metodo: resultado.metodo,
+    });
+  } catch (erro) {
+    console.error("Erro ao registrar repasse ao entregador:", erro);
+    return res.status(500).json({ mensagem: "Erro interno ao registrar o repasse." });
+  }
+});
+
+router.post("/:id/paradas/:paradaId/codigo", ...acesso, async (req, res) => {
+  if (req.usuario.tipo !== "estabelecimento" && req.usuario.tipo !== "admin") {
+    return res.status(403).json({
+      mensagem: "Somente o estabelecimento pode gerar um código para o cliente.",
+    });
+  }
+  const entregaId = Number(req.params.id);
+  const paradaId = Number(req.params.paradaId);
+  if (
+    !Number.isSafeInteger(entregaId) || entregaId <= 0 ||
+    !Number.isSafeInteger(paradaId) || paradaId <= 0
+  ) {
+    return res.status(400).json({ mensagem: "Identificador de entrega ou parada inválido." });
+  }
+
+  try {
+    const resultado = await comTransacao(async (transacao) => {
+      const [paradas] = await transacao.query(
+        `SELECT p.status, e.usuario_id AS usuario_estabelecimento_id
+         FROM entregas_paradas p
+         INNER JOIN entregas d ON d.id = p.entrega_id
+         INNER JOIN estabelecimentos e ON e.id = d.estabelecimento_id
+         WHERE d.id = ? AND p.id = ? FOR UPDATE`,
+        [entregaId, paradaId]
+      );
+      if (!paradas.length) {
+        return { erro: "nao_encontrada" };
+      }
+      const parada = paradas[0];
+      if (
+        req.usuario.tipo === "estabelecimento" &&
+        Number(parada.usuario_estabelecimento_id) !== Number(req.usuario.id)
+      ) {
+        return { erro: "sem_permissao" };
+      }
+      if (parada.status !== "pendente") {
+        return { erro: "parada_concluida" };
+      }
+
+      const codigo = gerarCodigoEntrega();
+      await transacao.query(
+        `UPDATE entregas_paradas
+         SET codigo_entrega_hash = ?, codigo_entrega_falhas = 0,
+             codigo_entrega_bloqueado = 0
+         WHERE id = ? AND entrega_id = ?`,
+        [hashCodigoEntrega(codigo), paradaId, entregaId]
+      );
+      return { codigo };
+    });
+
+    if (resultado.erro === "nao_encontrada") {
+      return res.status(404).json({ mensagem: "Entrega ou destino não encontrado." });
+    }
+    if (resultado.erro === "sem_permissao") {
+      return res.status(403).json({ mensagem: "Você não tem acesso a esta entrega." });
+    }
+    if (resultado.erro === "parada_concluida") {
+      return res.status(409).json({ mensagem: "O destino já foi concluído." });
+    }
+    return res.json({
+      mensagem: "Código gerado. Compartilhe-o diretamente com o cliente.",
+      codigo: resultado.codigo,
+    });
+  } catch (erro) {
+    console.error("Erro ao gerar código de entrega:", erro);
+    return res.status(500).json({ mensagem: "Erro interno ao gerar o código." });
+  }
+});
+
 router.patch("/:id/paradas/:paradaId/status", ...acesso, async (req, res) => {
   const entregaId = Number(req.params.id);
   const paradaId = Number(req.params.paradaId);
@@ -413,6 +583,12 @@ router.patch("/:id/paradas/:paradaId/status", ...acesso, async (req, res) => {
   }
   if (!req.body || req.body.status !== "entregue") {
     return res.status(400).json({ mensagem: "O status da parada deve ser entregue." });
+  }
+  if (
+    typeof req.body.codigo !== "string" ||
+    !/^\d{6}$/.test(req.body.codigo)
+  ) {
+    return res.status(400).json({ mensagem: "Informe o código de seis dígitos fornecido pelo cliente." });
   }
 
   try {
@@ -443,7 +619,9 @@ router.patch("/:id/paradas/:paradaId/status", ...acesso, async (req, res) => {
       }
 
       const [paradas] = await transacao.query(
-        `SELECT id, ordem, status FROM entregas_paradas
+        `SELECT id, ordem, status, codigo_entrega_hash,
+                codigo_entrega_falhas, codigo_entrega_bloqueado
+         FROM entregas_paradas
          WHERE entrega_id = ? ORDER BY ordem FOR UPDATE`,
         [entregaId]
       );
@@ -451,9 +629,30 @@ router.patch("/:id/paradas/:paradaId/status", ...acesso, async (req, res) => {
       if (!primeiraPendente || Number(primeiraPendente.id) !== paradaId) {
         return { erro: "ordem_invalida" };
       }
+      if (!primeiraPendente.codigo_entrega_hash) {
+        return { erro: "codigo_nao_configurado" };
+      }
+      if (Number(primeiraPendente.codigo_entrega_bloqueado)) {
+        return { erro: "codigo_bloqueado" };
+      }
+      if (!codigoEntregaValido(req.body.codigo, primeiraPendente.codigo_entrega_hash)) {
+        const tentativas = Number(primeiraPendente.codigo_entrega_falhas) + 1;
+        await transacao.query(
+          `UPDATE entregas_paradas
+           SET codigo_entrega_falhas = ?,
+               codigo_entrega_bloqueado = ?
+           WHERE id = ? AND entrega_id = ?`,
+          [tentativas, tentativas >= 5 ? 1 : 0, paradaId, entregaId]
+        );
+        return {
+          erro: tentativas >= 5 ? "codigo_bloqueado" : "codigo_invalido",
+        };
+      }
 
       await transacao.query(
-        `UPDATE entregas_paradas SET status = 'entregue', entregue_em = NOW()
+        `UPDATE entregas_paradas
+         SET status = 'entregue', entregue_em = NOW(),
+             codigo_entrega_hash = NULL, codigo_entrega_falhas = 0
          WHERE id = ? AND entrega_id = ?`,
         [paradaId, entregaId]
       );
@@ -484,6 +683,19 @@ router.patch("/:id/paradas/:paradaId/status", ...acesso, async (req, res) => {
     }
     if (resultado.erro === "ordem_invalida") {
       return res.status(409).json({ mensagem: "Conclua os destinos na ordem da corrida." });
+    }
+    if (resultado.erro === "codigo_nao_configurado") {
+      return res.status(409).json({
+        mensagem: "O estabelecimento precisa gerar um código de confirmação para este destino.",
+      });
+    }
+    if (resultado.erro === "codigo_invalido") {
+      return res.status(400).json({ mensagem: "Código incorreto. Confira com o cliente." });
+    }
+    if (resultado.erro === "codigo_bloqueado") {
+      return res.status(423).json({
+        mensagem: "Código bloqueado após tentativas incorretas. Peça ao estabelecimento para gerar outro.",
+      });
     }
     return res.json({
       mensagem: resultado.restam
@@ -556,40 +768,15 @@ router.patch("/:id/status", ...acesso, async (req, res) => {
       }
 
       const transicoesPermitidas =
-        eEntregador && entrega.status === "em_andamento" && novoStatus === "coletada"
-          ? true
-          : eEntregador && entrega.status === "coletada" && novoStatus === "entregue";
+        eEntregador && entrega.status === "em_andamento" && novoStatus === "coletada";
       if (!transicoesPermitidas) {
         return { erro: "transicao_invalida" };
-      }
-
-      if (novoStatus === "entregue") {
-        const [paradasPendentes] = await transacao.query(
-          `SELECT id FROM entregas_paradas
-           WHERE entrega_id = ? AND status = 'pendente'
-           ORDER BY ordem LIMIT 2 FOR UPDATE`,
-          [entregaId]
-        );
-        if (paradasPendentes.length !== 1) {
-          return { erro: "concluir_paradas" };
-        }
-        await transacao.query(
-          `UPDATE entregas_paradas SET status = 'entregue', entregue_em = NOW()
-           WHERE id = ?`,
-          [paradasPendentes[0].id]
-        );
       }
 
       await transacao.query("UPDATE entregas SET status = ? WHERE id = ?", [
         novoStatus,
         entregaId,
       ]);
-      if (novoStatus === "entregue") {
-        await transacao.query(
-          "UPDATE entregadores SET disponivel = 0 WHERE id = ?",
-          [entrega.entregador_id]
-        );
-      }
       return { status: novoStatus };
     });
 
@@ -604,12 +791,6 @@ router.patch("/:id/status", ...acesso, async (req, res) => {
         mensagem: "Transição de status não permitida para esta entrega ou usuário.",
       });
     }
-    if (resultado.erro === "concluir_paradas") {
-      return res.status(409).json({
-        mensagem: "Conclua cada destino na ordem da corrida.",
-      });
-    }
-
     return res.json({
       mensagem: "Status da entrega atualizado.",
       status: resultado.status,

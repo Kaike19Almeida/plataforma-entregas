@@ -460,6 +460,51 @@
   overflow-wrap: anywhere;
 }
 
+.codeActions,
+.settlementActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 8px 0;
+  color: #56647a;
+  font-size: 12px;
+}
+
+.codeActions strong {
+  color: #17243a;
+  font-size: 15px;
+  letter-spacing: 0.12em;
+}
+
+.codeActions .secondaryButton,
+.settlementActions .primaryButton,
+.settlementActions .secondaryButton {
+  min-height: 36px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+
+.codeInput {
+  display: grid;
+  min-width: 180px;
+  gap: 5px;
+  color: #344158;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.codeInput input {
+  min-height: 42px;
+  padding: 0 10px;
+  border: 1px solid #dce3ed;
+  border-radius: 8px;
+  color: #17243a;
+  font: inherit;
+  font-size: 16px;
+  letter-spacing: 0.12em;
+}
+
 .tip {
   margin: 0 0 12px;
   color: #77849a;

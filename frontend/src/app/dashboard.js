@@ -116,6 +116,8 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
   const [paradas, setParadas] = useState([
     { cliente_nome: "", cliente_telefone: "", endereco: "" },
   ]);
+  const [codigosConfirmacao, setCodigosConfirmacao] = useState({});
+  const [codigosInformados, setCodigosInformados] = useState({});
   const [pushConfigurado, setPushConfigurado] = useState(false);
   const [pushAtivo, setPushAtivo] = useState(false);
   const [pushOcupado, setPushOcupado] = useState(false);
@@ -288,10 +290,13 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
     await executarAcao(
       "criar-entrega",
       async () => {
-        await requisitar("/api/entregas", {
+        const dados = await requisitar("/api/entregas", {
           method: "POST",
           body: JSON.stringify(corpo),
         });
+        setCodigosConfirmacao(Object.fromEntries(
+          dados.entrega.codigos_confirmacao.map((item) => [item.parada_id, item.codigo])
+        ));
         elementoFormulario.reset();
         setParadas([{ cliente_nome: "", cliente_telefone: "", endereco: "" }]);
       },
@@ -342,13 +347,49 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
   }
 
   async function concluirParada(entrega, parada) {
+    const codigo = codigosInformados[parada.id] || "";
     await executarAcao(
       `parada-${parada.id}`,
-      () => requisitar(`/api/entregas/${entrega.id}/paradas/${parada.id}/status`, {
+      async () => {
+        await requisitar(`/api/entregas/${entrega.id}/paradas/${parada.id}/status`, {
+          method: "PATCH",
+          body: JSON.stringify({ status: "entregue", codigo }),
+        });
+        setCodigosInformados((atuais) => {
+          const restantes = { ...atuais };
+          delete restantes[parada.id];
+          return restantes;
+        });
+      },
+      `Destino de ${parada.cliente_nome} confirmado pelo código.`
+    );
+  }
+
+  async function gerarCodigoParada(entrega, parada) {
+    await executarAcao(
+      `codigo-${parada.id}`,
+      async () => {
+        const dados = await requisitar(
+          `/api/entregas/${entrega.id}/paradas/${parada.id}/codigo`,
+          { method: "POST" }
+        );
+        setCodigosConfirmacao((atuais) => ({
+          ...atuais,
+          [parada.id]: dados.codigo,
+        }));
+      },
+      `Código para ${parada.cliente_nome} gerado. Compartilhe-o diretamente com o cliente.`
+    );
+  }
+
+  async function registrarPagamento(entrega, metodo) {
+    await executarAcao(
+      `pagamento-${entrega.id}`,
+      () => requisitar(`/api/entregas/${entrega.id}/pagamento`, {
         method: "PATCH",
-        body: JSON.stringify({ status: "entregue" }),
+        body: JSON.stringify({ status: "pago", metodo }),
       }),
-      `Destino de ${parada.cliente_nome} concluído.`
+      `Repasse registrado como pago via ${metodo === "pix" ? "Pix" : "dinheiro"}.`
     );
   }
 
@@ -553,6 +594,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                     <th scope="col">Nº da entrega</th>
                     <th scope="col">Solicitante</th>
                     <th scope="col">Entregador</th>
+                    <th scope="col">Repasse</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -567,11 +609,15 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                       <td>#{entrega.id}</td>
                       <td>{entrega.nome_fantasia}</td>
                       <td>{entrega.entregador_nome || "—"}</td>
+                      <td>
+                        {formatarMoeda(entrega.valor_entregador)} —{" "}
+                        {entrega.pagamento_entregador_status === "pago" ? "Pago" : "Pendente"}
+                      </td>
                     </tr>
                   ))}
                   {!entregasPaginaAdmin.length && (
                     <tr>
-                      <td className={styles.tableEmpty} colSpan={5}>
+                      <td className={styles.tableEmpty} colSpan={6}>
                         {carregando
                           ? "Carregando entregas..."
                           : "Nenhuma entrega encontrada para esses filtros."}
@@ -802,7 +848,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                   type="number"
                 />
                 <p className={styles.formHint}>
-                  Informe o valor total da corrida. O entregador recebe a parte definida pela plataforma. Sem serviço de mapas, os endereços abrem como busca no Waze.
+                  Informe o valor total da corrida. O repasse ao entregador é pago diretamente pelo estabelecimento por Pix ou dinheiro; o site apenas registra o acerto. Sem serviço de mapas, os endereços abrem como busca no Waze.
                 </p>
                 <button
                   className={styles.primaryButton}
@@ -900,8 +946,35 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                     <ol className={styles.destinationList}>
                       {(entrega.paradas || []).map((parada) => (
                         <li key={parada.id}>
-                          {parada.cliente_nome} — {parada.endereco}
-                          {parada.status === "entregue" ? " (concluído)" : ""}
+                          <div>
+                            {parada.cliente_nome} — {parada.endereco}
+                            {parada.status === "entregue" ? " (concluído)" : ""}
+                          </div>
+                          {usuario.tipo === "estabelecimento" && parada.status === "pendente" && (
+                            <div className={styles.codeActions}>
+                              {codigosConfirmacao[parada.id] ? (
+                                <span>
+                                  Código para compartilhar com o cliente:{" "}
+                                  <strong>{codigosConfirmacao[parada.id]}</strong>
+                                  {" "}— gerar outro invalida este código
+                                </span>
+                              ) : (
+                                <span>Gere um código e peça ao cliente para informá-lo na entrega.</span>
+                              )}
+                              <button
+                                className={styles.secondaryButton}
+                                disabled={ocupado === `codigo-${parada.id}`}
+                                onClick={() => gerarCodigoParada(entrega, parada)}
+                                type="button"
+                              >
+                                {ocupado === `codigo-${parada.id}`
+                                  ? "Gerando..."
+                                  : codigosConfirmacao[parada.id]
+                                    ? "Gerar outro código"
+                                    : "Gerar código"}
+                              </button>
+                            </div>
+                          )}
                         </li>
                       ))}
                     </ol>
@@ -912,6 +985,55 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                       <strong>{entregador ? "Você recebe" : "Valor total"}:</strong>{" "}
                       {formatarMoeda(entregador ? entrega.valor_entregador : entrega.valor_total)}
                     </p>
+                    {usuario.tipo === "estabelecimento" && (
+                      <p>
+                        <strong>Repasse ao entregador:</strong>{" "}
+                        {formatarMoeda(entrega.valor_entregador)} —{" "}
+                        {entrega.pagamento_entregador_status === "pago"
+                          ? `registrado como pago via ${
+                            entrega.pagamento_entregador_metodo === "pix" ? "Pix" : "dinheiro"
+                          }`
+                          : "pendente"}
+                        {entrega.pagamento_entregador_pago_em
+                          ? ` em ${formatarDataHora(entrega.pagamento_entregador_pago_em)}`
+                          : ""}
+                      </p>
+                    )}
+                    {entregador && entrega.status === "entregue" && (
+                      <p>
+                        <strong>Repasse:</strong>{" "}
+                        {entrega.pagamento_entregador_status === "pago"
+                          ? `registrado como pago via ${
+                            entrega.pagamento_entregador_metodo === "pix" ? "Pix" : "dinheiro"
+                          }`
+                          : "ainda pendente de acerto com o estabelecimento"}
+                      </p>
+                    )}
+                    {usuario.tipo === "estabelecimento" &&
+                      entrega.status === "entregue" &&
+                      entrega.pagamento_entregador_status !== "pago" && (
+                        <div className={styles.settlementActions}>
+                          <span>
+                            Depois de pagar o entregador fora da plataforma, registre o acerto:
+                          </span>
+                          <button
+                            className={styles.primaryButton}
+                            disabled={ocupado === `pagamento-${entrega.id}`}
+                            onClick={() => registrarPagamento(entrega, "pix")}
+                            type="button"
+                          >
+                            Registrar Pix pago
+                          </button>
+                          <button
+                            className={styles.secondaryButton}
+                            disabled={ocupado === `pagamento-${entrega.id}`}
+                            onClick={() => registrarPagamento(entrega, "dinheiro")}
+                            type="button"
+                          >
+                            Registrar dinheiro pago
+                          </button>
+                        </div>
+                      )}
                     {entregador && entrega.status === "em_andamento" && (
                       <div className={styles.deliveryActions}>
                         <a
@@ -941,6 +1063,20 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                       );
                       return paradaAtual ? (
                         <div className={styles.deliveryActions}>
+                          <label className={styles.codeInput}>
+                            Código informado pelo cliente
+                            <input
+                              autoComplete="one-time-code"
+                              inputMode="numeric"
+                              maxLength={6}
+                              onChange={(evento) => setCodigosInformados((atuais) => ({
+                                ...atuais,
+                                [paradaAtual.id]: evento.target.value.replace(/\D/g, "").slice(0, 6),
+                              }))}
+                              pattern="[0-9]{6}"
+                              value={codigosInformados[paradaAtual.id] || ""}
+                            />
+                          </label>
                           <a
                             className={styles.navigationLink}
                             href={linkWaze(paradaAtual.endereco)}
@@ -951,7 +1087,10 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                           </a>
                           <button
                             className={styles.primaryButton}
-                            disabled={ocupado === `parada-${paradaAtual.id}`}
+                            disabled={
+                              ocupado === `parada-${paradaAtual.id}` ||
+                              (codigosInformados[paradaAtual.id] || "").length !== 6
+                            }
                             onClick={() => concluirParada(entrega, paradaAtual)}
                             type="button"
                           >

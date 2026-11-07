@@ -19,7 +19,16 @@ O GPS do estabelecimento continua sendo usado para localizar o ponto de coleta
 e oferecer a entrega a entregadores disponíveis próximos. O GPS do entregador
 serve para a seleção de ofertas e não é atualizado continuamente pelo site. O
 repasse ao entregador segue o percentual configurado em
-`DELIVERY_COURIER_SHARE`.
+`DELIVERY_COURIER_SHARE`. O estabelecimento paga o entregador diretamente por
+Pix ou dinheiro; a plataforma não recebe nem guarda esse valor. Depois da
+entrega, o estabelecimento registra no sistema o método e que o repasse foi
+feito. Esse registro é administrativo e não comprova a movimentação bancária.
+
+Cada destino recebe um código aleatório de seis dígitos. O estabelecimento deve
+compartilhá-lo com o cliente por seu canal habitual; na entrega, o cliente
+informa o código ao motoboy, que o registra no site para concluir a parada.
+Cinco tentativas incorretas bloqueiam o código, e o estabelecimento pode gerar
+outro. O código é armazenado como hash e não é exibido ao entregador.
 
 O cadastro de entregadores ainda não coleta nem armazena CNH ou imagem de
 documentos. Antes de validar idade ou CNH, deve ser escolhido e integrado um
@@ -34,6 +43,12 @@ Antes de publicar esta versão, execute uma única vez
 migração cria a tabela de destinos, preenche um destino para cada entrega antiga
 e cria a tabela de inscrições push. Não execute novamente o schema inicial sobre
 o banco com dados.
+
+Para habilitar os códigos de confirmação e o registro de repasse, execute também
+uma única vez `backend/sql/migration_comprovante_pagamento.sql` no banco
+`rota_conecta`, depois da migração anterior e antes de publicar esta versão.
+Entregas existentes ficam com repasse pendente; para destinos antigos ainda
+pendentes, o estabelecimento deve gerar um código novo antes da próxima entrega.
 
 ### Notificações push do entregador
 

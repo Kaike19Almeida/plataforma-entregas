@@ -2,6 +2,11 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { distanciaEmKm, lerCoordenada } = require("../src/utils/localizacao");
 const { normalizarParadas } = require("../src/utils/paradas");
+const {
+  gerarCodigoEntrega,
+  hashCodigoEntrega,
+  codigoEntregaValido,
+} = require("../src/utils/codigoEntrega");
 const { validarEndpointPush } = require("../src/services/notificacoesPush");
 const {
   calcularPreco,
@@ -70,6 +75,19 @@ test("normaliza destinos com campos obrigatórios e limite de cinco", () => {
     endereco: "Rua 1",
   }))).erro, /1 e 5/);
   assert.match(normalizarParadas([{ cliente_nome: "", endereco: "Rua 1" }]).erro, /nome e endereço/);
+});
+
+test("gera códigos de entrega de seis dígitos e valida com hash", () => {
+  const codigo = gerarCodigoEntrega();
+  const hash = hashCodigoEntrega(codigo);
+
+  assert.match(codigo, /^\d{6}$/);
+  assert.equal(hash.length, 64);
+  assert.equal(codigoEntregaValido(codigo, hash), true);
+  assert.equal(codigoEntregaValido("000000", hash), false);
+  assert.equal(codigoEntregaValido("123", hash), false);
+  assert.equal(codigoEntregaValido(codigo, "hash-invalido"), false);
+  assert.throws(() => hashCodigoEntrega("123"), /seis dígitos/);
 });
 
 test("aceita apenas endpoints HTTPS de serviços de push conhecidos", () => {
