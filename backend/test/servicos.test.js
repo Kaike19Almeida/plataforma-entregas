@@ -1,6 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { distanciaEmKm, lerCoordenada } = require("../src/utils/localizacao");
+const { normalizarParadas } = require("../src/utils/paradas");
+const { validarEndpointPush } = require("../src/services/notificacoesPush");
 const {
   calcularPreco,
   calcularPrecoInformado,
@@ -50,4 +52,35 @@ test("valida e arredonda o valor manual da entrega", () => {
   assert.equal(validarValorInformado(0.001), null);
   assert.equal(validarValorInformado(10000.01), null);
   assert.equal(validarValorInformado("abc"), null);
+});
+
+test("normaliza destinos com campos obrigatórios e limite de cinco", () => {
+  assert.deepEqual(normalizarParadas([
+    { cliente_nome: " Ana ", endereco: " Rua 1 " },
+  ]), {
+    paradas: [{
+      cliente_nome: "Ana",
+      cliente_telefone: null,
+      endereco: "Rua 1",
+    }],
+  });
+  assert.match(normalizarParadas([]).erro, /1 e 5/);
+  assert.match(normalizarParadas(Array.from({ length: 6 }, () => ({
+    cliente_nome: "Ana",
+    endereco: "Rua 1",
+  }))).erro, /1 e 5/);
+  assert.match(normalizarParadas([{ cliente_nome: "", endereco: "Rua 1" }]).erro, /nome e endereço/);
+});
+
+test("aceita apenas endpoints HTTPS de serviços de push conhecidos", () => {
+  assert.equal(
+    validarEndpointPush("https://fcm.googleapis.com/fcm/send/subscription"),
+    true
+  );
+  assert.equal(
+    validarEndpointPush("https://updates.push.services.mozilla.com/wpush/v2/subscription"),
+    true
+  );
+  assert.equal(validarEndpointPush("http://localhost:3000/internal"), false);
+  assert.equal(validarEndpointPush("https://example.com/push"), false);
 });

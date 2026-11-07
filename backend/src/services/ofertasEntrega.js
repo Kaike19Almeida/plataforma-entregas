@@ -1,4 +1,5 @@
 const { distanciaEmKm } = require("../utils/localizacao");
+const { notificarEntregador } = require("./notificacoesPush");
 
 function configuracaoPositiva(nome, padrao, maximo) {
   const valor = process.env[nome] === undefined ? padrao : Number(process.env[nome]);
@@ -155,9 +156,16 @@ async function processarOfertasExpiradasDoEntregador(entregadorId) {
   );
 
   for (const oferta of expiradas) {
-    await comTransacao((transacao) =>
+    const proximaOferta = await comTransacao((transacao) =>
       garantirProximaOferta(transacao, oferta.entrega_id)
     );
+    if (proximaOferta) {
+      try {
+        await notificarEntregador(proximaOferta.entregador_id, oferta.entrega_id);
+      } catch (erro) {
+        console.error("Erro ao notificar sobre oferta após expiração:", erro);
+      }
+    }
   }
 }
 

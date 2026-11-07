@@ -8,11 +8,12 @@ O projeto contém a API Express na pasta `backend` e o site Next.js na pasta
 
 ## Entregas por endereço e navegação
 
-O estabelecimento informa o endereço completo do cliente e define o valor total
-da entrega. O entregador recebe a oferta e, depois de aceitá-la, pode abrir no
-Waze o endereço de coleta. Após confirmar a coleta no sistema, o destino do link
-muda para o endereço do cliente. A navegação acontece no Waze; o site não
-acompanha o trajeto ao vivo nem calcula distância por endereço nesta versão.
+O estabelecimento informa o endereço da coleta, até cinco destinos (cada um com
+nome, endereço completo e telefone opcional) e um valor total manual para a
+corrida. O entregador aceita a oferta, confirma a coleta e conclui os destinos
+em sequência. O Waze abre uma busca por endereço em cada etapa; sem
+geocodificação, o motorista precisa confirmar o resultado encontrado no Waze.
+O site não acompanha o trajeto ao vivo nem calcula distância por endereço.
 
 O GPS do estabelecimento continua sendo usado para localizar o ponto de coleta
 e oferecer a entrega a entregadores disponíveis próximos. O GPS do entregador
@@ -25,6 +26,30 @@ documentos. Antes de validar idade ou CNH, deve ser escolhido e integrado um
 provedor especializado de verificação, com os requisitos de privacidade,
 segurança e retenção definidos. Não use dados reais de documentos na
 demonstração.
+
+### Atualização do banco existente
+
+Antes de publicar esta versão, execute uma única vez
+`backend/sql/migration_paradas_notificacoes.sql` no banco `rota_conecta`. A
+migração cria a tabela de destinos, preenche um destino para cada entrega antiga
+e cria a tabela de inscrições push. Não execute novamente o schema inicial sobre
+o banco com dados.
+
+### Notificações push do entregador
+
+O envio push não usa um serviço pago externo, mas exige chaves VAPID próprias.
+Gere-as localmente na pasta `backend` com `npx web-push generate-vapid-keys` e
+configure `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` e `VAPID_SUBJECT` no ambiente
+privado do Render. Não coloque a chave privada no repositório nem a envie por
+mensagem. Sem essas variáveis, a assinatura push fica indisponível e as ofertas
+continuam aparecendo quando o entregador abre/atualiza o site.
+
+O entregador precisa ativar as notificações no navegador e aceitar a permissão.
+O sistema operacional controla som e apresentação; não há garantia de toque
+contínuo, especialmente com o aparelho em modo silencioso ou economia de
+bateria. No iPhone, notificações web exigem iOS compatível e o site adicionado à
+Tela de Início. Uma aplicação móvel nativa seria necessária para um alerta de
+corrida mais confiável em segundo plano.
 
 ## Consulta administrativa de entregas
 

@@ -89,11 +89,15 @@ function formatarDataHora(valor) {
 }
 
 function linkWaze(endereco) {
-  const parametros = new URLSearchParams({
-    q: endereco,
-    navigate: "yes",
-  });
+  const parametros = new URLSearchParams({ q: endereco });
   return `https://waze.com/ul?${parametros.toString()}`;
+}
+
+function decodificarChavePush(valor) {
+  const padding = "=".repeat((4 - (valor.length % 4)) % 4);
+  const base64 = `${valor.replace(/-/g, "+").replace(/_/g, "/")}${padding}`;
+  const binario = window.atob(base64);
+  return Uint8Array.from(binario, (caractere) => caractere.charCodeAt(0));
 }
 
 export default function Dashboard({ usuario, perfilInicial, onSair }) {
@@ -109,6 +113,13 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
   const [statusAdmin, setStatusAdmin] = useState("todos");
   const [paginaAdmin, setPaginaAdmin] = useState(1);
   const [agoraAdmin, setAgoraAdmin] = useState(null);
+  const [paradas, setParadas] = useState([
+    { cliente_nome: "", cliente_telefone: "", endereco: "" },
+  ]);
+  const [pushConfigurado, setPushConfigurado] = useState(false);
+  const [pushAtivo, setPushAtivo] = useState(false);
+  const [pushOcupado, setPushOcupado] = useState(false);
+  const [pushMensagem, setPushMensagem] = useState("");
   const entregador = usuario.tipo === "entregador";
 
   const atualizarPainel = useCallback(async () => {
@@ -157,6 +168,56 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
     const intervalo = window.setInterval(atualizarRelogio, 20000);
     return () => window.clearInterval(intervalo);
   }, [usuario.tipo]);
+
+  useEffect(() => {
+    if (!entregador) {
+      return undefined;
+    }
+
+    let cancelado = false;
+    async function verificarPush() {
+      if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+        setPushMensagem("Este navegador não oferece notificações push.");
+        return;
+      }
+      try {
+        const configuracao = await requisitar("/api/notificacoes/config");
+        if (cancelado) {
+          return;
+        }
+        setPushConfigurado(configuracao.configurado);
+        if (!configuracao.configurado) {
+          setPushMensagem("O servidor ainda precisa configurar as chaves de notificações.");
+          return;
+        }
+        const registro = await navigator.serviceWorker.register("/sw.js");
+        const inscricao = await registro.pushManager.getSubscription();
+        if (inscricao) {
+          await requisitar("/api/notificacoes/inscricao", {
+            method: "POST",
+            body: JSON.stringify(inscricao),
+          });
+        }
+        if (!cancelado) {
+          setPushAtivo(Boolean(inscricao));
+          setPushMensagem(
+            inscricao
+              ? "Este dispositivo está inscrito para receber avisos."
+              : "Ative os avisos para receber novas ofertas com o site em segundo plano."
+          );
+        }
+      } catch (erroPush) {
+        if (!cancelado) {
+          setPushMensagem(erroPush.message);
+        }
+      }
+    }
+
+    verificarPush();
+    return () => {
+      cancelado = true;
+    };
+  }, [entregador]);
 
   async function executarAcao(chave, acao, sucesso) {
     setOcupado(chave);
@@ -215,9 +276,12 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
     const elementoFormulario = evento.currentTarget;
     const formulario = new FormData(elementoFormulario);
     const corpo = {
-      cliente_nome: formulario.get("cliente_nome"),
-      cliente_telefone: formulario.get("cliente_telefone") || null,
-      endereco_entrega: formulario.get("endereco_entrega"),
+      endereco_coleta: formulario.get("endereco_coleta"),
+      paradas: paradas.map((parada) => ({
+        cliente_nome: parada.cliente_nome,
+        cliente_telefone: parada.cliente_telefone || null,
+        endereco: parada.endereco,
+      })),
       valor_total: Number(formulario.get("valor_total")),
     };
 
@@ -229,9 +293,30 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
           body: JSON.stringify(corpo),
         });
         elementoFormulario.reset();
+        setParadas([{ cliente_nome: "", cliente_telefone: "", endereco: "" }]);
       },
       "Entrega criada. Confira o status na lista abaixo."
     );
+  }
+
+  function atualizarParada(indice, campo, valor) {
+    setParadas((atuais) => atuais.map((parada, posicao) =>
+      posicao === indice ? { ...parada, [campo]: valor } : parada
+    ));
+  }
+
+  function adicionarParada() {
+    setParadas((atuais) => (
+      atuais.length < 5
+        ? [...atuais, { cliente_nome: "", cliente_telefone: "", endereco: "" }]
+        : atuais
+    ));
+  }
+
+  function removerParada(indice) {
+    setParadas((atuais) => (
+      atuais.length > 1 ? atuais.filter((_, posicao) => posicao !== indice) : atuais
+    ));
   }
 
   async function responderOferta(oferta, aceitar) {
@@ -254,6 +339,76 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
       }),
       `Status atualizado: ${STATUS_LABELS[status]}.`
     );
+  }
+
+  async function concluirParada(entrega, parada) {
+    await executarAcao(
+      `parada-${parada.id}`,
+      () => requisitar(`/api/entregas/${entrega.id}/paradas/${parada.id}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: "entregue" }),
+      }),
+      `Destino de ${parada.cliente_nome} concluído.`
+    );
+  }
+
+  async function ativarNotificacoes() {
+    setPushOcupado(true);
+    setPushMensagem("");
+    try {
+      if (!pushConfigurado) {
+        throw new Error("As notificações ainda não foram configuradas no servidor.");
+      }
+      if (!window.isSecureContext) {
+        throw new Error("Notificações exigem o site aberto em HTTPS.");
+      }
+      if (/iPhone|iPad|iPod/.test(navigator.userAgent) && !navigator.standalone) {
+        throw new Error("No iPhone, adicione o site à Tela de Início e abra por lá para ativar notificações.");
+      }
+      const permissao = await Notification.requestPermission();
+      if (permissao !== "granted") {
+        throw new Error("Permita notificações do Rota Conecta nas configurações do navegador.");
+      }
+      const configuracao = await requisitar("/api/notificacoes/config");
+      const registro = await navigator.serviceWorker.register("/sw.js");
+      const inscricao = await registro.pushManager.getSubscription()
+        || await registro.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: decodificarChavePush(configuracao.chavePublica),
+        });
+      await requisitar("/api/notificacoes/inscricao", {
+        method: "POST",
+        body: JSON.stringify(inscricao),
+      });
+      setPushAtivo(true);
+      setPushMensagem("Avisos ativados neste dispositivo.");
+    } catch (erroPush) {
+      setPushMensagem(erroPush.message);
+    } finally {
+      setPushOcupado(false);
+    }
+  }
+
+  async function desativarNotificacoes() {
+    setPushOcupado(true);
+    setPushMensagem("");
+    try {
+      const registro = await navigator.serviceWorker.getRegistration("/sw.js");
+      const inscricao = registro && await registro.pushManager.getSubscription();
+      if (inscricao) {
+        await requisitar("/api/notificacoes/inscricao", {
+          method: "DELETE",
+          body: JSON.stringify({ endpoint: inscricao.endpoint }),
+        });
+        await inscricao.unsubscribe();
+      }
+      setPushAtivo(false);
+      setPushMensagem("Avisos desativados neste dispositivo.");
+    } catch (erroPush) {
+      setPushMensagem(erroPush.message);
+    } finally {
+      setPushOcupado(false);
+    }
   }
 
   async function buscarEntregador(entrega) {
@@ -528,6 +683,33 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                 </button>
               </div>
             )}
+            {entregador && (
+              <div className={styles.pushSettings}>
+                <div>
+                  <strong>Avisos de novas corridas</strong>
+                  <p>{pushMensagem || "Ative os avisos deste dispositivo."}</p>
+                </div>
+                {pushAtivo ? (
+                  <button
+                    className={styles.secondaryButton}
+                    disabled={pushOcupado}
+                    onClick={desativarNotificacoes}
+                    type="button"
+                  >
+                    {pushOcupado ? "Salvando..." : "Desativar avisos"}
+                  </button>
+                ) : (
+                  <button
+                    className={styles.secondaryButton}
+                    disabled={pushOcupado || !pushConfigurado}
+                    onClick={ativarNotificacoes}
+                    type="button"
+                  >
+                    {pushOcupado ? "Ativando..." : "Ativar avisos neste dispositivo"}
+                  </button>
+                )}
+              </div>
+            )}
           </section>
 
           {!entregador && (
@@ -535,7 +717,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
               <div className={styles.panelTitle}>
                 <div>
                   <h2>Nova entrega</h2>
-                  <p>Informe o endereço completo do cliente e o valor total da entrega.</p>
+                  <p>Informe a coleta e até 5 destinos para esta corrida.</p>
                 </div>
               </div>
               {!localizacaoCompleta && (
@@ -544,19 +726,71 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                 </p>
               )}
               <form className={styles.form} onSubmit={criarEntrega}>
-                <label htmlFor="cliente_nome">Nome do cliente</label>
-                <input id="cliente_nome" maxLength={120} name="cliente_nome" required />
-                <label htmlFor="cliente_telefone">Telefone do cliente (opcional)</label>
-                <input id="cliente_telefone" maxLength={20} name="cliente_telefone" type="tel" />
-                <label htmlFor="endereco_entrega">Endereço completo de entrega</label>
+                <label htmlFor="endereco_coleta">Endereço de coleta</label>
                 <input
                   autoComplete="street-address"
-                  id="endereco_entrega"
+                  defaultValue={perfil.endereco}
+                  id="endereco_coleta"
                   maxLength={255}
-                  name="endereco_entrega"
-                  placeholder="Rua, número, complemento, bairro, cidade e CEP"
+                  name="endereco_coleta"
                   required
                 />
+                <p className={styles.formHint}>
+                  O GPS usado para encontrar entregadores vem do perfil do estabelecimento. Se a coleta for em outro local, atualize a localização do perfil pelo aparelho.
+                </p>
+                <div className={styles.stopsHeader}>
+                  <strong>Endereços de entrega</strong>
+                  <span>{paradas.length} de 5 destinos</span>
+                </div>
+                {paradas.map((parada, indice) => (
+                  <fieldset className={styles.stopFields} key={indice}>
+                    <legend>Destino {indice + 1}</legend>
+                    <label htmlFor={`cliente_nome_${indice}`}>Nome do cliente</label>
+                    <input
+                      id={`cliente_nome_${indice}`}
+                      maxLength={120}
+                      onChange={(evento) => atualizarParada(indice, "cliente_nome", evento.target.value)}
+                      required
+                      value={parada.cliente_nome}
+                    />
+                    <label htmlFor={`cliente_telefone_${indice}`}>Telefone do cliente (opcional)</label>
+                    <input
+                      id={`cliente_telefone_${indice}`}
+                      maxLength={20}
+                      onChange={(evento) => atualizarParada(indice, "cliente_telefone", evento.target.value)}
+                      type="tel"
+                      value={parada.cliente_telefone}
+                    />
+                    <label htmlFor={`endereco_destino_${indice}`}>Endereço completo</label>
+                    <input
+                      autoComplete="street-address"
+                      id={`endereco_destino_${indice}`}
+                      maxLength={255}
+                      onChange={(evento) => atualizarParada(indice, "endereco", evento.target.value)}
+                      placeholder="Rua, número, complemento, bairro, cidade e CEP"
+                      required
+                      value={parada.endereco}
+                    />
+                    {paradas.length > 1 && (
+                      <button
+                        className={styles.removeStopButton}
+                        onClick={() => removerParada(indice)}
+                        type="button"
+                      >
+                        Remover destino
+                      </button>
+                    )}
+                  </fieldset>
+                ))}
+                {paradas.length < 5 && (
+                  <button
+                    className={styles.secondaryButton}
+                    onClick={adicionarParada}
+                    type="button"
+                  >
+                    Adicionar destino
+                  </button>
+                )}
                 <label htmlFor="valor_total">Valor total da entrega (R$)</label>
                 <input
                   id="valor_total"
@@ -568,7 +802,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                   type="number"
                 />
                 <p className={styles.formHint}>
-                  O entregador recebe a parte definida pela plataforma. A distância não é calculada nesta versão.
+                  Informe o valor total da corrida. O entregador recebe a parte definida pela plataforma. Sem serviço de mapas, os endereços abrem como busca no Waze.
                 </p>
                 <button
                   className={styles.primaryButton}
@@ -598,7 +832,22 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                         <span className={styles.amount}>{formatarMoeda(oferta.valor_entregador)}</span>
                       </div>
                       <p><strong>Coleta:</strong> {oferta.endereco_coleta}</p>
-                      <p><strong>Destino:</strong> {oferta.endereco_entrega}</p>
+                      <p><strong>Destinos:</strong></p>
+                      <ol className={styles.destinationList}>
+                        {(oferta.paradas || []).map((parada) => (
+                          <li key={parada.id || `${oferta.entrega_id}-${parada.ordem}`}>
+                            {parada.cliente_nome} — {parada.endereco}
+                          </li>
+                        ))}
+                      </ol>
+                      <a
+                        className={styles.navigationLink}
+                        href={linkWaze(oferta.endereco_coleta)}
+                        rel="noreferrer"
+                        target="_blank"
+                      >
+                        Buscar coleta no Waze
+                      </a>
                       {oferta.distancia_km !== null && oferta.distancia_km !== undefined && (
                         <p><strong>Distância:</strong> {formatarDistancia(oferta.distancia_km)}</p>
                       )}
@@ -646,7 +895,16 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                     </div>
                     {entregador && <p><strong>Cliente:</strong> {entrega.cliente_nome}</p>}
                     {!entregador && <p><strong>Cliente:</strong> {entrega.cliente_nome}</p>}
-                    <p><strong>Destino:</strong> {entrega.endereco_entrega}</p>
+                    <p><strong>Coleta:</strong> {entrega.endereco_coleta}</p>
+                    <p><strong>Destinos:</strong></p>
+                    <ol className={styles.destinationList}>
+                      {(entrega.paradas || []).map((parada) => (
+                        <li key={parada.id}>
+                          {parada.cliente_nome} — {parada.endereco}
+                          {parada.status === "entregue" ? " (concluído)" : ""}
+                        </li>
+                      ))}
+                    </ol>
                     {entrega.distancia_km !== null && entrega.distancia_km !== undefined && (
                       <p><strong>Distância:</strong> {formatarDistancia(entrega.distancia_km)}</p>
                     )}
@@ -654,21 +912,15 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                       <strong>{entregador ? "Você recebe" : "Valor total"}:</strong>{" "}
                       {formatarMoeda(entregador ? entrega.valor_entregador : entrega.valor_total)}
                     </p>
-                    {entregador && (entrega.status === "em_andamento" || entrega.status === "coletada") && (
+                    {entregador && entrega.status === "em_andamento" && (
                       <div className={styles.deliveryActions}>
                         <a
                           className={styles.navigationLink}
-                          href={linkWaze(
-                            entrega.status === "em_andamento"
-                              ? entrega.endereco_coleta
-                              : entrega.endereco_entrega
-                          )}
+                          href={linkWaze(entrega.endereco_coleta)}
                           rel="noreferrer"
                           target="_blank"
                         >
-                          {entrega.status === "em_andamento"
-                            ? "Navegar até a coleta no Waze"
-                            : "Navegar até o cliente no Waze"}
+                          Buscar coleta no Waze
                         </a>
                         <button
                           className={styles.primaryButton}
@@ -679,10 +931,35 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                           )}
                           type="button"
                         >
-                          {entrega.status === "em_andamento" ? "Confirmar coleta" : "Finalizar entrega"}
+                          Confirmar coleta
                         </button>
                       </div>
                     )}
+                    {entregador && entrega.status === "coletada" && (() => {
+                      const paradaAtual = (entrega.paradas || []).find(
+                        (parada) => parada.status === "pendente"
+                      );
+                      return paradaAtual ? (
+                        <div className={styles.deliveryActions}>
+                          <a
+                            className={styles.navigationLink}
+                            href={linkWaze(paradaAtual.endereco)}
+                            rel="noreferrer"
+                            target="_blank"
+                          >
+                            Buscar destino {paradaAtual.ordem} no Waze
+                          </a>
+                          <button
+                            className={styles.primaryButton}
+                            disabled={ocupado === `parada-${paradaAtual.id}`}
+                            onClick={() => concluirParada(entrega, paradaAtual)}
+                            type="button"
+                          >
+                            Confirmar entrega para {paradaAtual.cliente_nome}
+                          </button>
+                        </div>
+                      ) : null;
+                    })()}
                     {!entregador && entrega.status === "procurando_entregador" && (
                       <div className={styles.actions}>
                         <button
