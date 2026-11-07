@@ -68,6 +68,14 @@ function formatarDistancia(valor) {
   })} km`;
 }
 
+function linkWaze(endereco) {
+  const parametros = new URLSearchParams({
+    q: endereco,
+    navigate: "yes",
+  });
+  return `https://waze.com/ul?${parametros.toString()}`;
+}
+
 export default function Dashboard({ usuario, perfilInicial, onSair }) {
   const [perfil, setPerfil] = useState(perfilInicial);
   const [entregas, setEntregas] = useState([]);
@@ -76,11 +84,6 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
   const [ocupado, setOcupado] = useState("");
   const [erro, setErro] = useState("");
   const [mensagem, setMensagem] = useState("");
-  const [latitudeDestino, setLatitudeDestino] = useState("");
-  const [longitudeDestino, setLongitudeDestino] = useState("");
-  const [capturandoDestino, setCapturandoDestino] = useState(false);
-  const [erroGpsDestino, setErroGpsDestino] = useState("");
-
   const entregador = usuario.tipo === "entregador";
 
   const atualizarPainel = useCallback(async () => {
@@ -176,17 +179,11 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
     evento.preventDefault();
     const elementoFormulario = evento.currentTarget;
     const formulario = new FormData(elementoFormulario);
-    if (!latitudeDestino || !longitudeDestino) {
-      setErro("Informe a localização do destino pelo GPS ou pelas coordenadas manuais.");
-      return;
-    }
-
     const corpo = {
       cliente_nome: formulario.get("cliente_nome"),
       cliente_telefone: formulario.get("cliente_telefone") || null,
       endereco_entrega: formulario.get("endereco_entrega"),
-      entrega_latitude: Number(latitudeDestino),
-      entrega_longitude: Number(longitudeDestino),
+      valor_total: Number(formulario.get("valor_total")),
     };
 
     await executarAcao(
@@ -197,26 +194,9 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
           body: JSON.stringify(corpo),
         });
         elementoFormulario.reset();
-        setLatitudeDestino("");
-        setLongitudeDestino("");
-        setErroGpsDestino("");
       },
       "Entrega criada. Confira o status na lista abaixo."
     );
-  }
-
-  async function capturarGpsDestino() {
-    setCapturandoDestino(true);
-    setErroGpsDestino("");
-    try {
-      const localizacao = await obterLocalizacao();
-      setLatitudeDestino(String(localizacao.latitude));
-      setLongitudeDestino(String(localizacao.longitude));
-    } catch (erroLocalizacao) {
-      setErroGpsDestino(erroLocalizacao.message);
-    } finally {
-      setCapturandoDestino(false);
-    }
   }
 
   async function responderOferta(oferta, aceitar) {
@@ -326,7 +306,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                       : "Atualize sua localização antes de ficar disponível."
                     : localizacaoCompleta
                       ? perfil.endereco
-                      : "Informe sua localização para calcular rotas e preços das entregas."}
+                      : "Informe sua localização para oferecer entregas a entregadores próximos."}
                 </p>
               </div>
               <button
@@ -340,7 +320,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
             </div>
             {localizacaoCompleta && (
               <p className={styles.coordinates}>
-                Coordenadas: {Number(perfil.latitude).toFixed(5)}, {Number(perfil.longitude).toFixed(5)}
+                O GPS ajuda a encontrar entregadores próximos. A navegação da entrega será aberta no Waze; não há rastreamento ao vivo no site.
               </p>
             )}
             {entregador && (
@@ -369,7 +349,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
               <div className={styles.panelTitle}>
                 <div>
                   <h2>Nova entrega</h2>
-                  <p>Informe o destino. O valor será calculado automaticamente.</p>
+                  <p>Informe o endereço completo do cliente e o valor total da entrega.</p>
                 </div>
               </div>
               {!localizacaoCompleta && (
@@ -382,65 +362,28 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                 <input id="cliente_nome" maxLength={120} name="cliente_nome" required />
                 <label htmlFor="cliente_telefone">Telefone do cliente (opcional)</label>
                 <input id="cliente_telefone" maxLength={20} name="cliente_telefone" type="tel" />
-                <label htmlFor="endereco_entrega">Endereço de entrega</label>
-                <input id="endereco_entrega" maxLength={255} name="endereco_entrega" required />
-                <div className={styles.destinationLocation}>
-                  <div>
-                    <strong>Localização do destino</strong>
-                    <p>
-                      Use esta opção apenas se você estiver no endereço de entrega. O GPS localiza o aparelho, não o cliente automaticamente.
-                    </p>
-                  </div>
-                  <button
-                    className={styles.secondaryButton}
-                    disabled={capturandoDestino}
-                    onClick={capturarGpsDestino}
-                    type="button"
-                  >
-                    {capturandoDestino ? "Obtendo localização..." : "Usar localização do dispositivo"}
-                  </button>
-                  {latitudeDestino && longitudeDestino && (
-                    <p className={styles.gpsSuccess} role="status">
-                      Localização do destino capturada. Se não estiver no destino, informe as coordenadas manualmente.
-                    </p>
-                  )}
-                  {erroGpsDestino && (
-                    <p className={styles.error} role="alert">{erroGpsDestino}</p>
-                  )}
-                </div>
-                <details className={styles.manualCoordinates}>
-                  <summary>Inserir coordenadas manualmente</summary>
-                  <div className={styles.coordinateFields}>
-                    <div>
-                      <label htmlFor="entrega_latitude">Latitude do destino</label>
-                      <input
-                        id="entrega_latitude"
-                        max={90}
-                        min={-90}
-                        name="entrega_latitude"
-                        onChange={(evento) => setLatitudeDestino(evento.target.value)}
-                        placeholder="-23.55052"
-                        step="any"
-                        type="number"
-                        value={latitudeDestino}
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="entrega_longitude">Longitude do destino</label>
-                      <input
-                        id="entrega_longitude"
-                        max={180}
-                        min={-180}
-                        name="entrega_longitude"
-                        onChange={(evento) => setLongitudeDestino(evento.target.value)}
-                        placeholder="-46.63331"
-                        step="any"
-                        type="number"
-                        value={longitudeDestino}
-                      />
-                    </div>
-                  </div>
-                </details>
+                <label htmlFor="endereco_entrega">Endereço completo de entrega</label>
+                <input
+                  autoComplete="street-address"
+                  id="endereco_entrega"
+                  maxLength={255}
+                  name="endereco_entrega"
+                  placeholder="Rua, número, complemento, bairro, cidade e CEP"
+                  required
+                />
+                <label htmlFor="valor_total">Valor total da entrega (R$)</label>
+                <input
+                  id="valor_total"
+                  max="10000"
+                  min="0.01"
+                  name="valor_total"
+                  required
+                  step="0.01"
+                  type="number"
+                />
+                <p className={styles.formHint}>
+                  O entregador recebe a parte definida pela plataforma. A distância não é calculada nesta versão.
+                </p>
                 <button
                   className={styles.primaryButton}
                   disabled={ocupado === "criar-entrega" || !localizacaoCompleta}
@@ -470,7 +413,9 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                       </div>
                       <p><strong>Coleta:</strong> {oferta.endereco_coleta}</p>
                       <p><strong>Destino:</strong> {oferta.endereco_entrega}</p>
-                      <p><strong>Distância:</strong> {formatarDistancia(oferta.distancia_km)}</p>
+                      {oferta.distancia_km !== null && oferta.distancia_km !== undefined && (
+                        <p><strong>Distância:</strong> {formatarDistancia(oferta.distancia_km)}</p>
+                      )}
                       <div className={styles.actions}>
                         <button
                           className={styles.primaryButton}
@@ -516,23 +461,41 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                     {entregador && <p><strong>Cliente:</strong> {entrega.cliente_nome}</p>}
                     {!entregador && <p><strong>Cliente:</strong> {entrega.cliente_nome}</p>}
                     <p><strong>Destino:</strong> {entrega.endereco_entrega}</p>
-                    <p><strong>Distância:</strong> {formatarDistancia(entrega.distancia_km)}</p>
+                    {entrega.distancia_km !== null && entrega.distancia_km !== undefined && (
+                      <p><strong>Distância:</strong> {formatarDistancia(entrega.distancia_km)}</p>
+                    )}
                     <p>
                       <strong>{entregador ? "Você recebe" : "Valor total"}:</strong>{" "}
                       {formatarMoeda(entregador ? entrega.valor_entregador : entrega.valor_total)}
                     </p>
                     {entregador && (entrega.status === "em_andamento" || entrega.status === "coletada") && (
-                      <button
-                        className={styles.primaryButton}
-                        disabled={ocupado === `status-${entrega.id}`}
-                        onClick={() => atualizarStatus(
-                          entrega,
-                          entrega.status === "em_andamento" ? "coletada" : "entregue"
-                        )}
-                        type="button"
-                      >
-                        {entrega.status === "em_andamento" ? "Confirmar coleta" : "Finalizar entrega"}
-                      </button>
+                      <div className={styles.deliveryActions}>
+                        <a
+                          className={styles.navigationLink}
+                          href={linkWaze(
+                            entrega.status === "em_andamento"
+                              ? entrega.endereco_coleta
+                              : entrega.endereco_entrega
+                          )}
+                          rel="noreferrer"
+                          target="_blank"
+                        >
+                          {entrega.status === "em_andamento"
+                            ? "Navegar até a coleta no Waze"
+                            : "Navegar até o cliente no Waze"}
+                        </a>
+                        <button
+                          className={styles.primaryButton}
+                          disabled={ocupado === `status-${entrega.id}`}
+                          onClick={() => atualizarStatus(
+                            entrega,
+                            entrega.status === "em_andamento" ? "coletada" : "entregue"
+                          )}
+                          type="button"
+                        >
+                          {entrega.status === "em_andamento" ? "Confirmar coleta" : "Finalizar entrega"}
+                        </button>
+                      </div>
                     )}
                     {!entregador && entrega.status === "procurando_entregador" && (
                       <div className={styles.actions}>

@@ -6,6 +6,26 @@ Plataforma web que conecta estabelecimentos e entregadores.
 O projeto contém a API Express na pasta `backend` e o site Next.js na pasta
 `frontend`.
 
+## Entregas por endereço e navegação
+
+O estabelecimento informa o endereço completo do cliente e define o valor total
+da entrega. O entregador recebe a oferta e, depois de aceitá-la, pode abrir no
+Waze o endereço de coleta. Após confirmar a coleta no sistema, o destino do link
+muda para o endereço do cliente. A navegação acontece no Waze; o site não
+acompanha o trajeto ao vivo nem calcula distância por endereço nesta versão.
+
+O GPS do estabelecimento continua sendo usado para localizar o ponto de coleta
+e oferecer a entrega a entregadores disponíveis próximos. O GPS do entregador
+serve para a seleção de ofertas e não é atualizado continuamente pelo site. O
+repasse ao entregador segue o percentual configurado em
+`DELIVERY_COURIER_SHARE`.
+
+O cadastro de entregadores ainda não coleta nem armazena CNH ou imagem de
+documentos. Antes de validar idade ou CNH, deve ser escolhido e integrado um
+provedor especializado de verificação, com os requisitos de privacidade,
+segurança e retenção definidos. Não use dados reais de documentos na
+demonstração.
+
 ## Variáveis para publicação
 
 - API (`backend`): `PORT`, `JWT_SECRET`, `CORS_ORIGINS` e as variáveis de banco.

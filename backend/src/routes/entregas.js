@@ -2,8 +2,11 @@ const express = require("express");
 const conexao = require("../database");
 const authMiddleware = require("../middlewares/authMiddleware");
 const autorizarTipo = require("../middlewares/autorizarTipo");
-const { lerCoordenada, distanciaEmKm } = require("../utils/localizacao");
-const { calcularPreco } = require("../services/precos");
+const { lerCoordenada } = require("../utils/localizacao");
+const {
+  calcularPrecoInformado,
+  validarValorInformado,
+} = require("../services/precos");
 const {
   comTransacao,
   criarProximaOferta,
@@ -25,16 +28,19 @@ function texto(valor, limite, obrigatorio = false) {
   return normalizado || null;
 }
 
-function localizarCoordenadas(corpo) {
+function localizarCoordenadasOpcionais(corpo) {
   const latitude = lerCoordenada(corpo.latitude, -90, 90);
   const longitude = lerCoordenada(corpo.longitude, -180, 180);
   if (latitude.erro || longitude.erro) {
     return { erro: "Latitude ou longitude inválida." };
   }
-  if (latitude.vazia || longitude.vazia) {
-    return { erro: "Informe latitude e longitude do destino." };
+  if (latitude.vazia !== longitude.vazia) {
+    return { erro: "Informe latitude e longitude juntas." };
   }
-  return { latitude: latitude.valor, longitude: longitude.valor };
+  return {
+    latitude: latitude.vazia ? null : latitude.valor,
+    longitude: longitude.vazia ? null : longitude.valor,
+  };
 }
 
 async function obterEntregadorId(usuarioId) {
@@ -59,10 +65,11 @@ router.post("/", ...acesso, async (req, res) => {
       ? null
       : texto(corpo.cliente_telefone, 20, true);
   const enderecoEntrega = texto(corpo.endereco_entrega, 255, true);
-  const destino = localizarCoordenadas({
+  const destino = localizarCoordenadasOpcionais({
     latitude: corpo.entrega_latitude,
     longitude: corpo.entrega_longitude,
   });
+  const valorTotal = validarValorInformado(corpo.valor_total);
 
   if (
     !clienteNome ||
@@ -77,6 +84,11 @@ router.post("/", ...acesso, async (req, res) => {
   }
   if (destino.erro) {
     return res.status(400).json({ mensagem: destino.erro });
+  }
+  if (valorTotal === null) {
+    return res.status(400).json({
+      mensagem: "Informe um valor total válido entre R$ 0,01 e R$ 10.000,00.",
+    });
   }
 
   try {
@@ -101,14 +113,7 @@ router.post("/", ...acesso, async (req, res) => {
       });
     }
 
-    const distanciaPrecisa = distanciaEmKm(
-      Number(estabelecimento.latitude),
-      Number(estabelecimento.longitude),
-      destino.latitude,
-      destino.longitude
-    );
-    const distancia = Number(distanciaPrecisa.toFixed(2));
-    const preco = calcularPreco(distanciaPrecisa);
+    const preco = calcularPrecoInformado(valorTotal);
 
     const resultado = await comTransacao(async (transacao) => {
       const [insercao] = await transacao.query(
@@ -128,7 +133,7 @@ router.post("/", ...acesso, async (req, res) => {
           enderecoEntrega,
           destino.latitude,
           destino.longitude,
-          distancia,
+          null,
           preco.valor_total,
           preco.valor_entregador,
         ]
@@ -159,7 +164,7 @@ router.post("/", ...acesso, async (req, res) => {
         endereco_entrega: enderecoEntrega,
         entrega_latitude: destino.latitude,
         entrega_longitude: destino.longitude,
-        distancia_km: distancia,
+        distancia_km: null,
         ...preco,
         status: "procurando_entregador",
         oferta_enviada: Boolean(resultado.oferta),

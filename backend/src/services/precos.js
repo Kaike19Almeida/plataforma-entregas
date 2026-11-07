@@ -34,4 +34,34 @@ function calcularPreco(distanciaKm) {
   };
 }
 
-module.exports = { calcularPreco };
+function calcularPrecoInformado(valorTotal) {
+  const total = arredondarMoeda(valorTotal);
+  const valorEntregador = arredondarMoeda(total * PERCENTUAL_ENTREGADOR);
+
+  return {
+    valor_total: total,
+    valor_entregador: valorEntregador,
+    valor_plataforma: arredondarMoeda(total - valorEntregador),
+  };
+}
+
+function validarValorInformado(valor) {
+  if (
+    (typeof valor !== "number" && typeof valor !== "string") ||
+    (typeof valor === "string" && !valor.trim())
+  ) {
+    return null;
+  }
+  const numero = Number(valor);
+  if (!Number.isFinite(numero) || numero <= 0 || numero > 10000) {
+    return null;
+  }
+  const arredondado = arredondarMoeda(numero);
+  return arredondado >= 0.01 ? arredondado : null;
+}
+
+module.exports = {
+  calcularPreco,
+  calcularPrecoInformado,
+  validarValorInformado,
+};

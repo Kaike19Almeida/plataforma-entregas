@@ -208,63 +208,16 @@
   box-shadow: 0 0 0 3px rgba(59, 131, 236, 0.13);
 }
 
-.coordinateFields {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-}
-
-.coordinateFields > div {
-  display: grid;
-  gap: 10px;
-}
-
 .form .primaryButton {
   justify-self: start;
   margin-top: 8px;
 }
 
-.destinationLocation {
-  display: grid;
-  justify-items: start;
-  gap: 10px;
-  margin-top: 8px;
-  padding: 14px;
-  border: 1px solid #e8edf4;
-  border-radius: 10px;
-  background: #fcfdff;
-}
-
-.destinationLocation strong {
-  color: #344158;
-  font-size: 13px;
-}
-
-.destinationLocation p {
-  margin: 5px 0 0;
+.formHint {
+  margin: 0;
   color: #77849a;
   font-size: 12px;
   line-height: 1.55;
-}
-
-.destinationLocation .gpsSuccess {
-  color: #167447;
-}
-
-.manualCoordinates {
-  margin: 0 0 6px;
-}
-
-.manualCoordinates summary {
-  width: fit-content;
-  color: #1769e0;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.manualCoordinates .coordinateFields {
-  margin-top: 8px;
 }
 
 .tip {
@@ -330,6 +283,31 @@
   margin-top: 14px;
 }
 
+.deliveryActions {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.navigationLink {
+  display: inline-flex;
+  min-height: 42px;
+  align-items: center;
+  padding: 0 16px;
+  border: 1px solid #dce3ed;
+  border-radius: 9px;
+  background: #fff;
+  color: #1769e0;
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.navigationLink:hover {
+  background: #f7f9fc;
+}
+
 .empty {
   margin: 0;
   padding: 18px;
@@ -392,11 +370,6 @@
 
   .panelTitle {
     flex-direction: column;
-  }
-
-  .coordinateFields {
-    grid-template-columns: 1fr;
-    gap: 8px;
   }
 
   .availability {
