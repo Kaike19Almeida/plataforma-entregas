@@ -15,14 +15,20 @@ em sequência. O Waze abre uma busca por endereço em cada etapa; sem
 geocodificação, o motorista precisa confirmar o resultado encontrado no Waze.
 O site não acompanha o trajeto ao vivo nem calcula distância por endereço.
 
-O GPS do estabelecimento continua sendo usado para localizar o ponto de coleta
-e oferecer a entrega a entregadores disponíveis próximos. O GPS do entregador
-serve para a seleção de ofertas e não é atualizado continuamente pelo site. O
-repasse ao entregador segue o percentual configurado em
-`DELIVERY_COURIER_SHARE`. O estabelecimento paga o entregador diretamente por
-Pix ou dinheiro; a plataforma não recebe nem guarda esse valor. Depois da
-entrega, o estabelecimento registra no sistema o método e que o repasse foi
-feito. Esse registro é administrativo e não comprova a movimentação bancária.
+O valor informado pelo estabelecimento é a taxa do serviço de entrega,
+separada do preço dos produtos vendidos. No piloto, 100% da taxa vai ao
+entregador (`DELIVERY_COURIER_SHARE=1`); a plataforma não retém comissão nem
+processa pagamentos. O estabelecimento paga diretamente por Pix ou dinheiro e
+registra o acerto no sistema. O registro é declaratório e não comprova a
+movimentação bancária. Uma comissão só deve ser ativada depois de definir e
+comunicar o modelo de cobrança; nesse caso, ajuste `DELIVERY_COURIER_SHARE` e
+crie também um fluxo separado para registrar/cobrar a parte da plataforma.
+
+Não há conta de cliente nesta versão. O telefone do cliente é opcional e,
+quando informado, fica acessível ao estabelecimento e ao entregador atribuído
+à corrida. Os atalhos de ligação e WhatsApp apenas abrem o aplicativo com uma
+mensagem inicial; não enviam mensagens automaticamente. Avise o cliente sobre
+o compartilhamento do contato antes de cadastrar o telefone.
 
 Cada destino recebe um código aleatório de seis dígitos. O estabelecimento deve
 compartilhá-lo com o cliente por seu canal habitual; na entrega, o cliente
@@ -49,6 +55,34 @@ uma única vez `backend/sql/migration_comprovante_pagamento.sql` no banco
 `rota_conecta`, depois da migração anterior e antes de publicar esta versão.
 Entregas existentes ficam com repasse pendente; para destinos antigos ainda
 pendentes, o estabelecimento deve gerar um código novo antes da próxima entrega.
+
+Para acompanhar etapas e registrar problemas, execute uma única vez
+`backend/sql/migration_operacao_entregas.sql` depois das migrações anteriores e
+antes de publicar esta versão. O histórico começa na publicação; não é possível
+reconstruir horários antigos que não foram registrados.
+
+### Fluxo de operação e teste
+
+1. Use contas e dados fictícios; o estabelecimento cria a corrida e compartilha
+   o PIN de cada destino com o cliente pelo canal habitual.
+2. O entregador aceita a corrida, usa os contatos exibidos após a atribuição,
+   confirma a coleta e solicita o PIN ao cliente em cada destino.
+3. Após a última confirmação por PIN, o estabelecimento faz o Pix ou paga em
+   dinheiro diretamente ao entregador e então registra o acerto na plataforma.
+   O registro é declaratório, não valida uma transação bancária.
+4. Se houver problema, estabelecimento ou entregador seleciona a corrida,
+   escolhe uma categoria e envia um relato. A administração pode marcar o caso
+   em análise ou registrar a resolução.
+5. Teste o fluxo em um celular real com corridas fictícias, links `tel:`, PIN
+   correto e incorreto, bloqueio após cinco tentativas, rede lenta e notificações.
+   O layout se adapta a telas menores; os avisos push ainda dependem do navegador
+   e do sistema operacional.
+
+O site não processa pagamentos nem rastreia a localização ao vivo. Antes de
+operar com clientes reais, revise termos de uso, política de privacidade,
+retenção de dados, responsabilidades e procedimentos de disputa com orientação
+adequada ao negócio. Compartilhe dados de contato somente entre as partes
+envolvidas na corrida.
 
 ### Notificações push do entregador
 
@@ -100,8 +134,10 @@ TLS é ativada com `DB_SSL=true`.
    não copia contas ou pedidos do banco local.
 2. No Render, conecte o repositório privado e crie o serviço pela Blueprint
    `render.yaml`. Preencha `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` e
-   `DB_NAME` com os dados do banco de teste. Deixe `JWT_SECRET` ser gerado pelo
-   Render. Não coloque senhas no GitHub.
+   `DB_NAME` com os dados do banco de teste. Confira também
+   `DELIVERY_COURIER_SHARE=1` para o piloto sem comissão. Serviços Render
+   existentes devem conferir/ajustar essa variável em **Environment**. Deixe
+   `JWT_SECRET` ser gerado pelo Render. Não coloque senhas no GitHub.
 3. No Vercel, importe o mesmo repositório privado e defina a pasta raiz como
    `frontend`. Configure `NEXT_PUBLIC_API_URL` com a URL HTTPS pública da API
    do Render e publique o site.

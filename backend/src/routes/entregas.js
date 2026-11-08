@@ -4,6 +4,7 @@ const authMiddleware = require("../middlewares/authMiddleware");
 const autorizarTipo = require("../middlewares/autorizarTipo");
 const { lerCoordenada } = require("../utils/localizacao");
 const { normalizarParadas } = require("../utils/paradas");
+const { validarOcorrencia, validarResolucao } = require("../utils/ocorrencias");
 const {
   gerarCodigoEntrega,
   hashCodigoEntrega,
@@ -72,6 +73,40 @@ async function anexarParadas(entregas) {
     ...entrega,
     paradas: porEntrega.get(entrega.id ?? entrega.entrega_id) || [],
   }));
+}
+
+async function anexarHistorico(entregas) {
+  if (!entregas.length) {
+    return entregas;
+  }
+  const ids = entregas.map((entrega) => entrega.id ?? entrega.entrega_id);
+  const [eventos] = await conexao.query(
+    `SELECT id, entrega_id, evento, descricao, criado_em
+     FROM historico_entregas
+     WHERE entrega_id IN (?)
+     ORDER BY criado_em, id`,
+    [ids]
+  );
+  const porEntrega = new Map();
+  for (const evento of eventos) {
+    if (!porEntrega.has(evento.entrega_id)) {
+      porEntrega.set(evento.entrega_id, []);
+    }
+    porEntrega.get(evento.entrega_id).push(evento);
+  }
+  return entregas.map((entrega) => ({
+    ...entrega,
+    historico: porEntrega.get(entrega.id ?? entrega.entrega_id) || [],
+  }));
+}
+
+async function registrarHistorico(transacao, entregaId, usuarioId, evento, descricao) {
+  await transacao.query(
+    `INSERT INTO historico_entregas
+      (entrega_id, usuario_id, evento, descricao)
+     VALUES (?, ?, ?, ?)`,
+    [entregaId, usuarioId || null, evento, descricao]
+  );
 }
 
 async function notificarNovaOferta(oferta, entregaId) {
@@ -215,6 +250,13 @@ router.post("/", ...acesso, async (req, res) => {
         coleta_latitude: estabelecimento.latitude,
         coleta_longitude: estabelecimento.longitude,
       });
+      await registrarHistorico(
+        transacao,
+        insercao.insertId,
+        Number(req.usuario.id),
+        "corrida_criada",
+        "Corrida criada pelo estabelecimento."
+      );
       return { id: insercao.insertId, oferta, codigosConfirmacao };
     });
 
@@ -281,9 +323,12 @@ router.get("/", ...acesso, async (req, res) => {
               d.valor_total, d.valor_entregador,
               d.pagamento_entregador_status, d.pagamento_entregador_metodo,
               d.pagamento_entregador_pago_em, d.status, d.criado_em,
-              d.atualizado_em, e.nome_fantasia, ur.nome AS entregador_nome
+              d.atualizado_em, d.concluida_em,
+              e.nome_fantasia, ue.telefone AS estabelecimento_telefone,
+              ur.nome AS entregador_nome, ur.telefone AS entregador_telefone
        FROM entregas d
        INNER JOIN estabelecimentos e ON e.id = d.estabelecimento_id
+       INNER JOIN usuarios ue ON ue.id = e.usuario_id
        LEFT JOIN entregadores r ON r.id = d.entregador_id
        LEFT JOIN usuarios ur ON ur.id = r.usuario_id
        ${filtro}
@@ -292,12 +337,218 @@ router.get("/", ...acesso, async (req, res) => {
       valores
     );
 
-    return res.json({ entregas: await anexarParadas(entregas) });
+    const comParadas = await anexarParadas(entregas);
+    return res.json({ entregas: await anexarHistorico(comParadas) });
   } catch (erro) {
     console.error("Erro ao listar entregas:", erro);
     return res.status(500).json({
       mensagem: "Erro interno ao listar entregas.",
     });
+  }
+});
+
+router.get("/financeiro/resumo", ...acesso, async (req, res) => {
+  try {
+    let filtro = "";
+    const valores = [];
+    if (req.usuario.tipo === "estabelecimento") {
+      const [perfis] = await conexao.query(
+        "SELECT id FROM estabelecimentos WHERE usuario_id = ?",
+        [Number(req.usuario.id)]
+      );
+      if (!perfis.length) {
+        return res.status(404).json({ mensagem: "Perfil do estabelecimento não encontrado." });
+      }
+      filtro = "AND d.estabelecimento_id = ?";
+      valores.push(perfis[0].id);
+    } else if (req.usuario.tipo === "entregador") {
+      const entregadorId = await obterEntregadorId(Number(req.usuario.id));
+      if (!entregadorId) {
+        return res.status(404).json({ mensagem: "Perfil do entregador não encontrado." });
+      }
+      filtro = "AND d.entregador_id = ?";
+      valores.push(entregadorId);
+    }
+
+    const [totais] = await conexao.query(
+      `SELECT COUNT(*) AS corridas_concluidas,
+              COALESCE(SUM(d.valor_entregador), 0) AS valor_previsto,
+              COALESCE(SUM(
+                CASE WHEN d.pagamento_entregador_status = 'pago'
+                THEN d.valor_entregador ELSE 0 END
+              ), 0) AS valor_pago,
+              COALESCE(SUM(
+                CASE WHEN d.pagamento_entregador_status = 'pendente'
+                THEN d.valor_entregador ELSE 0 END
+              ), 0) AS valor_pendente
+       FROM entregas d
+       WHERE d.status = 'entregue' ${filtro}`,
+      valores
+    );
+    const [registros] = await conexao.query(
+      `SELECT d.id, d.valor_entregador, d.pagamento_entregador_status,
+              d.pagamento_entregador_metodo, d.pagamento_entregador_pago_em,
+              d.concluida_em, e.nome_fantasia
+       FROM entregas d
+       INNER JOIN estabelecimentos e ON e.id = d.estabelecimento_id
+       WHERE d.status = 'entregue' ${filtro}
+       ORDER BY d.atualizado_em DESC
+       LIMIT 100`,
+      valores
+    );
+    return res.json({
+      resumo: totais[0],
+      registros,
+      aviso: "Valores registrados no sistema; confirme o pagamento diretamente com a outra parte.",
+    });
+  } catch (erro) {
+    console.error("Erro ao consultar histórico financeiro:", erro);
+    return res.status(500).json({ mensagem: "Erro interno ao consultar o histórico financeiro." });
+  }
+});
+
+router.get("/ocorrencias", ...acesso, async (req, res) => {
+  try {
+    let filtro = "";
+    const valores = [];
+    if (req.usuario.tipo !== "admin") {
+      filtro = "WHERE o.autor_usuario_id = ?";
+      valores.push(Number(req.usuario.id));
+    }
+    const [ocorrencias] = await conexao.query(
+      `SELECT o.id, o.entrega_id, o.autor_usuario_id, o.tipo, o.descricao,
+              o.status, o.resolucao, o.criada_em, o.atualizada_em, o.resolvida_em,
+              autor.nome AS autor_nome, e.nome_fantasia
+       FROM ocorrencias_entrega o
+       INNER JOIN entregas d ON d.id = o.entrega_id
+       INNER JOIN estabelecimentos e ON e.id = d.estabelecimento_id
+       LEFT JOIN usuarios autor ON autor.id = o.autor_usuario_id
+       ${filtro}
+       ORDER BY o.criada_em DESC
+       LIMIT 100`,
+      valores
+    );
+    return res.json({ ocorrencias });
+  } catch (erro) {
+    console.error("Erro ao consultar ocorrências:", erro);
+    return res.status(500).json({ mensagem: "Erro interno ao consultar ocorrências." });
+  }
+});
+
+router.post("/ocorrencias", ...acesso, async (req, res) => {
+  const entregaId = Number(req.body && req.body.entrega_id);
+  const dados = validarOcorrencia(req.body && req.body.tipo, req.body && req.body.descricao);
+  if (!Number.isSafeInteger(entregaId) || entregaId <= 0) {
+    return res.status(400).json({ mensagem: "Selecione uma entrega válida." });
+  }
+  if (dados.erro) {
+    return res.status(400).json({ mensagem: dados.erro });
+  }
+
+  try {
+    const resultado = await comTransacao(async (transacao) => {
+      let filtroUsuario = "";
+      const parametros = [entregaId];
+      if (req.usuario.tipo === "estabelecimento") {
+        filtroUsuario = "AND e.usuario_id = ?";
+        parametros.push(Number(req.usuario.id));
+      } else if (req.usuario.tipo === "entregador") {
+        filtroUsuario = "AND r.usuario_id = ?";
+        parametros.push(Number(req.usuario.id));
+      }
+      const [entregas] = await transacao.query(
+        `SELECT d.id FROM entregas d
+         INNER JOIN estabelecimentos e ON e.id = d.estabelecimento_id
+         LEFT JOIN entregadores r ON r.id = d.entregador_id
+         WHERE d.id = ? ${filtroUsuario}
+         FOR UPDATE`,
+        parametros
+      );
+      if (!entregas.length) {
+        return { erro: "sem_permissao" };
+      }
+      const [insercao] = await transacao.query(
+        `INSERT INTO ocorrencias_entrega
+          (entrega_id, autor_usuario_id, tipo, descricao)
+         VALUES (?, ?, ?, ?)`,
+        [entregaId, Number(req.usuario.id), dados.tipo, dados.descricao]
+      );
+      await registrarHistorico(
+        transacao,
+        entregaId,
+        Number(req.usuario.id),
+        "problema_reportado",
+        `Problema reportado: ${dados.tipo.replace(/_/g, " ")}.`
+      );
+      return { id: insercao.insertId };
+    });
+    if (resultado.erro === "sem_permissao") {
+      return res.status(404).json({ mensagem: "Entrega não encontrada ou sem acesso." });
+    }
+    return res.status(201).json({
+      mensagem: "Problema enviado para análise administrativa.",
+      ocorrencia_id: resultado.id,
+    });
+  } catch (erro) {
+    console.error("Erro ao registrar ocorrência:", erro);
+    return res.status(500).json({ mensagem: "Erro interno ao registrar o problema." });
+  }
+});
+
+router.patch("/ocorrencias/:ocorrenciaId", ...acesso, async (req, res) => {
+  if (req.usuario.tipo !== "admin") {
+    return res.status(403).json({ mensagem: "Somente a administração pode atualizar ocorrências." });
+  }
+  const ocorrenciaId = Number(req.params.ocorrenciaId);
+  const dados = validarResolucao(req.body && req.body.status, req.body && req.body.resolucao);
+  if (!Number.isSafeInteger(ocorrenciaId) || ocorrenciaId <= 0) {
+    return res.status(400).json({ mensagem: "Identificador de ocorrência inválido." });
+  }
+  if (dados.erro) {
+    return res.status(400).json({ mensagem: dados.erro });
+  }
+
+  try {
+    const resultado = await comTransacao(async (transacao) => {
+      const [ocorrencias] = await transacao.query(
+        "SELECT id, entrega_id FROM ocorrencias_entrega WHERE id = ? FOR UPDATE",
+        [ocorrenciaId]
+      );
+      if (!ocorrencias.length) {
+        return { erro: "nao_encontrada" };
+      }
+      const ocorrencia = ocorrencias[0];
+      await transacao.query(
+        `UPDATE ocorrencias_entrega
+         SET status = ?, resolucao = ?, responsavel_admin_id = ?,
+             resolvida_em = ?
+         WHERE id = ?`,
+        [
+          dados.status,
+          dados.resolucao,
+          Number(req.usuario.id),
+          dados.status === "resolvida" ? new Date() : null,
+          ocorrenciaId,
+        ]
+      );
+      await registrarHistorico(
+        transacao,
+        ocorrencia.entrega_id,
+        Number(req.usuario.id),
+        "ocorrencia_atualizada",
+        dados.status === "resolvida"
+          ? "A administração marcou um problema como resolvido."
+          : "A administração está analisando um problema."
+      );
+      return { status: dados.status };
+    });
+    if (resultado.erro === "nao_encontrada") {
+      return res.status(404).json({ mensagem: "Ocorrência não encontrada." });
+    }
+    return res.json({ mensagem: "Ocorrência atualizada.", status: resultado.status });
+  } catch (erro) {
+    console.error("Erro ao atualizar ocorrência:", erro);
+    return res.status(500).json({ mensagem: "Erro interno ao atualizar ocorrência." });
   }
 });
 
@@ -339,7 +590,7 @@ router.get("/:id", ...acesso, async (req, res) => {
       usuario_entregador_id: _usuarioEntregadorId,
       ...entregaPublica
     } = entrega;
-    const [entregaComParadas] = await anexarParadas([entregaPublica]);
+    const [entregaComParadas] = await anexarHistorico(await anexarParadas([entregaPublica]));
     return res.json({
       entrega: {
         ...entregaComParadas,
@@ -445,6 +696,7 @@ router.patch("/:id/pagamento", ...acesso, async (req, res) => {
     const resultado = await comTransacao(async (transacao) => {
       const [entregas] = await transacao.query(
         `SELECT d.status, d.pagamento_entregador_status,
+                d.pagamento_entregador_metodo,
                 e.usuario_id AS usuario_estabelecimento_id
          FROM entregas d
          INNER JOIN estabelecimentos e ON e.id = d.estabelecimento_id
@@ -478,6 +730,20 @@ router.patch("/:id/pagamento", ...acesso, async (req, res) => {
           entregaId,
         ]
       );
+      if (
+        entrega.pagamento_entregador_status !== status ||
+        entrega.pagamento_entregador_metodo !== (status === "pago" ? metodo : null)
+      ) {
+        await registrarHistorico(
+          transacao,
+          entregaId,
+          Number(req.usuario.id),
+          "repasse_atualizado",
+          status === "pago"
+            ? `Estabelecimento registrou repasse via ${metodo}.`
+            : "Estabelecimento marcou o repasse como pendente."
+        );
+      }
       return { status, metodo: status === "pago" ? metodo : null };
     });
 
@@ -656,13 +922,27 @@ router.patch("/:id/paradas/:paradaId/status", ...acesso, async (req, res) => {
          WHERE id = ? AND entrega_id = ?`,
         [paradaId, entregaId]
       );
+      await registrarHistorico(
+        transacao,
+        entregaId,
+        Number(req.usuario.id),
+        "destino_entregue",
+        `Destino ${primeiraPendente.ordem} confirmado pelo código do cliente.`
+      );
       const restam = paradas.filter(
         (parada) => parada.status === "pendente" && Number(parada.id) !== paradaId
       ).length;
       if (!restam) {
         await transacao.query(
-          "UPDATE entregas SET status = 'entregue' WHERE id = ?",
+          "UPDATE entregas SET status = 'entregue', concluida_em = NOW() WHERE id = ?",
           [entregaId]
+        );
+        await registrarHistorico(
+          transacao,
+          entregaId,
+          Number(req.usuario.id),
+          "corrida_concluida",
+          "Todos os destinos foram entregues."
         );
         await transacao.query(
           "UPDATE entregadores SET disponivel = 0 WHERE id = ?",
@@ -764,6 +1044,13 @@ router.patch("/:id/status", ...acesso, async (req, res) => {
            WHERE entrega_id = ? AND status = 'enviada'`,
           [entregaId]
         );
+        await registrarHistorico(
+          transacao,
+          entregaId,
+          Number(req.usuario.id),
+          "corrida_cancelada",
+          "Corrida cancelada antes de ser aceita."
+        );
         return { status: "cancelada" };
       }
 
@@ -777,6 +1064,13 @@ router.patch("/:id/status", ...acesso, async (req, res) => {
         novoStatus,
         entregaId,
       ]);
+      await registrarHistorico(
+        transacao,
+        entregaId,
+        Number(req.usuario.id),
+        "pedido_coletado",
+        "Entregador confirmou a coleta."
+      );
       return { status: novoStatus };
     });
 

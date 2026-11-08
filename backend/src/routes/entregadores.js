@@ -294,7 +294,7 @@ router.get("/ofertas", ...acessoEntregador, async (req, res) => {
 
     const [ofertas] = await conexao.query(
       `SELECT o.id AS oferta_id, o.expira_em, d.id AS entrega_id,
-              d.cliente_nome, d.cliente_telefone, d.endereco_coleta,
+              d.cliente_nome, d.endereco_coleta,
               d.coleta_latitude, d.coleta_longitude, d.endereco_entrega,
               d.entrega_latitude, d.entrega_longitude, d.distancia_km,
               d.valor_entregador
@@ -308,7 +308,7 @@ router.get("/ofertas", ...acessoEntregador, async (req, res) => {
     const idsEntregas = ofertas.map((oferta) => oferta.entrega_id);
     if (idsEntregas.length) {
       const [paradas] = await conexao.query(
-        `SELECT id, entrega_id, ordem, cliente_nome, cliente_telefone, endereco,
+        `SELECT id, entrega_id, ordem, cliente_nome, endereco,
                 status, entregue_em
          FROM entregas_paradas WHERE entrega_id IN (?) ORDER BY entrega_id, ordem`,
         [idsEntregas]
@@ -448,6 +448,12 @@ async function responderOferta(req, res, aceitar) {
       await transacao.query(
         "UPDATE entregadores SET disponivel = 0 WHERE id = ?",
         [perfis[0].id]
+      );
+      await transacao.query(
+        `INSERT INTO historico_entregas
+          (entrega_id, usuario_id, evento, descricao)
+         VALUES (?, ?, 'entregador_aceitou', 'Entregador aceitou a corrida.')`,
+        [entregaId, Number(req.usuario.id)]
       );
       return { resultado: "aceita", entregaId };
     });

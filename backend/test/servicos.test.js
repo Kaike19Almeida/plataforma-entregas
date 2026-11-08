@@ -3,6 +3,10 @@ const assert = require("node:assert/strict");
 const { distanciaEmKm, lerCoordenada } = require("../src/utils/localizacao");
 const { normalizarParadas } = require("../src/utils/paradas");
 const {
+  validarOcorrencia,
+  validarResolucao,
+} = require("../src/utils/ocorrencias");
+const {
   gerarCodigoEntrega,
   hashCodigoEntrega,
   codigoEntregaValido,
@@ -29,26 +33,26 @@ test("valida coordenadas e seus limites", () => {
 test("calcula tarifa base, distância e repasse do entregador", () => {
   assert.deepEqual(calcularPreco(0), {
     valor_total: 5,
-    valor_entregador: 4,
-    valor_plataforma: 1,
+    valor_entregador: 5,
+    valor_plataforma: 0,
   });
   assert.deepEqual(calcularPreco(10), {
     valor_total: 25,
-    valor_entregador: 20,
-    valor_plataforma: 5,
+    valor_entregador: 25,
+    valor_plataforma: 0,
   });
 });
 
-test("divide o valor informado manualmente entre entregador e plataforma", () => {
+test("repassa integralmente ao entregador a taxa informada manualmente no MVP", () => {
   assert.deepEqual(calcularPrecoInformado(20), {
     valor_total: 20,
-    valor_entregador: 16,
-    valor_plataforma: 4,
+    valor_entregador: 20,
+    valor_plataforma: 0,
   });
   assert.deepEqual(calcularPrecoInformado(10.99), {
     valor_total: 10.99,
-    valor_entregador: 8.79,
-    valor_plataforma: 2.2,
+    valor_entregador: 10.99,
+    valor_plataforma: 0,
   });
 });
 
@@ -88,6 +92,25 @@ test("gera códigos de entrega de seis dígitos e valida com hash", () => {
   assert.equal(codigoEntregaValido("123", hash), false);
   assert.equal(codigoEntregaValido(codigo, "hash-invalido"), false);
   assert.throws(() => hashCodigoEntrega("123"), /seis dígitos/);
+});
+
+test("valida relatos de problema e resolução administrativa", () => {
+  assert.deepEqual(validarOcorrencia("cliente_ausente", "  Cliente não atendeu.  "), {
+    tipo: "cliente_ausente",
+    descricao: "Cliente não atendeu.",
+  });
+  assert.match(validarOcorrencia("desconhecido", "relato").erro, /tipo de problema/);
+  assert.match(validarOcorrencia("outro", "  ").erro, /Descreva/);
+  assert.match(validarOcorrencia("outro", "x".repeat(501)).erro, /500 caracteres/);
+  assert.deepEqual(validarResolucao("em_analise", ""), {
+    status: "em_analise",
+    resolucao: null,
+  });
+  assert.match(validarResolucao("resolvida", "").erro, /resolução/);
+  assert.deepEqual(validarResolucao("resolvida", "  Cliente contatado. "), {
+    status: "resolvida",
+    resolucao: "Cliente contatado.",
+  });
 });
 
 test("aceita apenas endpoints HTTPS de serviços de push conhecidos", () => {

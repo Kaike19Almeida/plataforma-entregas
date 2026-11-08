@@ -21,6 +21,19 @@ const PERIODOS_ADMIN = [
   { valor: "240", rotulo: "4 horas" },
   { valor: "todos", rotulo: "Todo o histórico carregado" },
 ];
+const TIPOS_OCORRENCIA = {
+  cliente_ausente: "Cliente ausente",
+  endereco_incorreto: "Endereço incorreto",
+  pedido_danificado: "Pedido danificado",
+  problema_codigo: "Problema com PIN",
+  problema_pagamento: "Problema com pagamento",
+  outro: "Outro",
+};
+const STATUS_OCORRENCIA = {
+  aberta: "Aberta",
+  em_analise: "Em análise",
+  resolvida: "Resolvida",
+};
 const LINHAS_POR_PAGINA = 30;
 
 async function requisitar(caminho, opcoes = {}) {
@@ -79,6 +92,9 @@ function formatarDistancia(valor) {
 }
 
 function formatarDataHora(valor) {
+  if (valor === null || valor === undefined || valor === "") {
+    return "Data indisponível";
+  }
   const data = new Date(valor);
   return Number.isNaN(data.getTime())
     ? "Data indisponível"
@@ -91,6 +107,17 @@ function formatarDataHora(valor) {
 function linkWaze(endereco) {
   const parametros = new URLSearchParams({ q: endereco });
   return `https://waze.com/ul?${parametros.toString()}`;
+}
+
+function linkWhatsApp(telefone, entregaId) {
+  const numero = String(telefone || "").replace(/\D/g, "");
+  if (numero.length < 10 || numero.length > 13) {
+    return null;
+  }
+  const numeroInternacional =
+    numero.length <= 11 && !numero.startsWith("55") ? `55${numero}` : numero;
+  const mensagem = encodeURIComponent(`Olá, estou falando sobre a entrega #${entregaId}.`);
+  return `https://wa.me/${numeroInternacional}?text=${mensagem}`;
 }
 
 function decodificarChavePush(valor) {
@@ -118,6 +145,14 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
   ]);
   const [codigosConfirmacao, setCodigosConfirmacao] = useState({});
   const [codigosInformados, setCodigosInformados] = useState({});
+  const [financeiro, setFinanceiro] = useState(null);
+  const [ocorrencias, setOcorrencias] = useState([]);
+  const [novaOcorrencia, setNovaOcorrencia] = useState({
+    entrega_id: "",
+    tipo: "outro",
+    descricao: "",
+  });
+  const [resolucoes, setResolucoes] = useState({});
   const [pushConfigurado, setPushConfigurado] = useState(false);
   const [pushAtivo, setPushAtivo] = useState(false);
   const [pushOcupado, setPushOcupado] = useState(false);
@@ -127,25 +162,41 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
   const atualizarPainel = useCallback(async () => {
     setErro("");
     try {
-      if (usuario.tipo === "admin" || usuario.tipo === "estabelecimento") {
-        const dados = await requisitar("/api/entregas");
-        setEntregas(dados.entregas);
-      } else {
-        const [dadosPerfil, dadosOfertas, dadosEntregas] = await Promise.all([
-          requisitar("/api/entregadores/me"),
-          requisitar("/api/entregadores/ofertas"),
+      if (usuario.tipo === "admin") {
+        const [dadosEntregas, dadosOcorrencias] = await Promise.all([
           requisitar("/api/entregas"),
+          requisitar("/api/entregas/ocorrencias"),
         ]);
-        setPerfil(dadosPerfil.entregador);
-        setOfertas(dadosOfertas.ofertas);
         setEntregas(dadosEntregas.entregas);
+        setOcorrencias(dadosOcorrencias.ocorrencias);
+      } else {
+        const requisicoes = [
+          requisitar("/api/entregas"),
+          requisitar("/api/entregas/financeiro/resumo"),
+          requisitar("/api/entregas/ocorrencias"),
+        ];
+        if (entregador) {
+          requisicoes.push(
+            requisitar("/api/entregadores/me"),
+            requisitar("/api/entregadores/ofertas")
+          );
+        }
+        const [dadosEntregas, dadosFinanceiro, dadosOcorrencias, dadosPerfil, dadosOfertas] =
+          await Promise.all(requisicoes);
+        setEntregas(dadosEntregas.entregas);
+        setFinanceiro(dadosFinanceiro);
+        setOcorrencias(dadosOcorrencias.ocorrencias);
+        if (entregador) {
+          setPerfil(dadosPerfil.entregador);
+          setOfertas(dadosOfertas.ofertas);
+        }
       }
     } catch (erroRequisicao) {
       setErro(erroRequisicao.message);
     } finally {
       setCarregando(false);
     }
-  }, [usuario.tipo]);
+  }, [entregador, usuario.tipo]);
 
   useEffect(() => {
     const primeiraAtualizacao = window.setTimeout(atualizarPainel, 0);
@@ -393,6 +444,47 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
     );
   }
 
+  async function reportarOcorrencia(evento) {
+    evento.preventDefault();
+    const formulario = evento.currentTarget;
+    await executarAcao(
+      "reportar-ocorrencia",
+      async () => {
+        await requisitar("/api/entregas/ocorrencias", {
+          method: "POST",
+          body: JSON.stringify({
+            ...novaOcorrencia,
+            entrega_id: Number(novaOcorrencia.entrega_id),
+          }),
+        });
+        formulario.reset();
+        setNovaOcorrencia({ entrega_id: "", tipo: "outro", descricao: "" });
+      },
+      "Problema enviado para análise da administração."
+    );
+  }
+
+  async function atualizarOcorrencia(ocorrencia, status) {
+    await executarAcao(
+      `ocorrencia-${ocorrencia.id}`,
+      () => requisitar(`/api/entregas/ocorrencias/${ocorrencia.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          status,
+          resolucao: status === "resolvida" ? resolucoes[ocorrencia.id] || "" : null,
+        }),
+      }),
+      status === "resolvida" ? "Ocorrência marcada como resolvida." : "Ocorrência encaminhada para análise."
+    );
+    if (status === "resolvida") {
+      setResolucoes((atuais) => {
+        const restantes = { ...atuais };
+        delete restantes[ocorrencia.id];
+        return restantes;
+      });
+    }
+  }
+
   async function ativarNotificacoes() {
     setPushOcupado(true);
     setPushMensagem("");
@@ -611,7 +703,9 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                       <td>{entrega.entregador_nome || "—"}</td>
                       <td>
                         {formatarMoeda(entrega.valor_entregador)} —{" "}
-                        {entrega.pagamento_entregador_status === "pago" ? "Pago" : "Pendente"}
+                        {entrega.pagamento_entregador_status === "pago"
+                          ? "Registrado como pago"
+                          : "Pendente"}
                       </td>
                     </tr>
                   ))}
@@ -654,6 +748,70 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
               </div>
             </div>
           </section>
+
+          <section className={styles.panel}>
+            <div className={styles.panelTitle}>
+              <div>
+                <h2>Problemas reportados</h2>
+                <p>Acompanhe os relatos enviados por estabelecimentos e entregadores.</p>
+              </div>
+            </div>
+            {ocorrencias.length ? (
+              <div className={styles.list}>
+                {ocorrencias.map((ocorrencia) => (
+                  <article className={styles.delivery} key={ocorrencia.id}>
+                    <div className={styles.deliveryTop}>
+                      <strong>
+                        Entrega #{ocorrencia.entrega_id} · {TIPOS_OCORRENCIA[ocorrencia.tipo]}
+                      </strong>
+                      <span className={styles.status}>{STATUS_OCORRENCIA[ocorrencia.status]}</span>
+                    </div>
+                    <p><strong>Quem reportou:</strong> {ocorrencia.autor_nome || "Conta removida"}</p>
+                    <p><strong>Estabelecimento:</strong> {ocorrencia.nome_fantasia}</p>
+                    <p><strong>Relato:</strong> {ocorrencia.descricao}</p>
+                    <p><strong>Enviado:</strong> {formatarDataHora(ocorrencia.criada_em)}</p>
+                    {ocorrencia.resolucao && <p><strong>Resolução:</strong> {ocorrencia.resolucao}</p>}
+                    {ocorrencia.status !== "resolvida" && (
+                      <div className={styles.issueActions}>
+                        <button
+                          className={styles.secondaryButton}
+                          disabled={ocupado === `ocorrencia-${ocorrencia.id}`}
+                          onClick={() => atualizarOcorrencia(ocorrencia, "em_analise")}
+                          type="button"
+                        >
+                          Marcar em análise
+                        </button>
+                        <label className={styles.issueResolution}>
+                          Resolução
+                          <input
+                            maxLength={500}
+                            onChange={(evento) => setResolucoes((atuais) => ({
+                              ...atuais,
+                              [ocorrencia.id]: evento.target.value,
+                            }))}
+                            value={resolucoes[ocorrencia.id] || ""}
+                          />
+                        </label>
+                        <button
+                          className={styles.primaryButton}
+                          disabled={
+                            ocupado === `ocorrencia-${ocorrencia.id}` ||
+                            !(resolucoes[ocorrencia.id] || "").trim()
+                          }
+                          onClick={() => atualizarOcorrencia(ocorrencia, "resolvida")}
+                          type="button"
+                        >
+                          Registrar resolução
+                        </button>
+                      </div>
+                    )}
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <p className={styles.empty}>Nenhum problema foi reportado.</p>
+            )}
+          </section>
         </>
       ) : (
         <>
@@ -681,6 +839,139 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
             {erro && <p className={styles.error} role="alert">{erro}</p>}
             {mensagem && <p className={styles.message} role="status">{mensagem}</p>}
           </div>
+
+          <section className={styles.panel}>
+            <div className={styles.panelTitle}>
+              <div>
+                <h2>Resumo financeiro das corridas concluídas</h2>
+                <p>
+                  {entregador
+                    ? "Valores de repasse registrados pelo estabelecimento; confirme o recebimento diretamente."
+                    : "Histórico de repasses dos entregadores, registrados após o pagamento direto."}
+                </p>
+              </div>
+            </div>
+            {financeiro && (
+              <>
+                <div className={styles.financeSummary}>
+                  <div><span>Corridas concluídas</span><strong>{financeiro.resumo.corridas_concluidas}</strong></div>
+                  <div><span>Previsto ao entregador</span><strong>{formatarMoeda(financeiro.resumo.valor_previsto)}</strong></div>
+                  <div><span>Registrado como pago</span><strong>{formatarMoeda(financeiro.resumo.valor_pago)}</strong></div>
+                  <div><span>Pendente de acerto</span><strong>{formatarMoeda(financeiro.resumo.valor_pendente)}</strong></div>
+                </div>
+                <p className={styles.formHint}>{financeiro.aviso}</p>
+                {financeiro.registros.length ? (
+                  <div className={styles.tableScroll}>
+                    <table className={styles.financeTable}>
+                      <thead>
+                        <tr>
+                          <th>Concluída</th>
+                          <th>Entrega</th>
+                          {!entregador && <th>Estabelecimento</th>}
+                          <th>Repasse</th>
+                          <th>Acerto</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {financeiro.registros.map((registro) => (
+                          <tr key={registro.id}>
+                            <td>{formatarDataHora(registro.concluida_em)}</td>
+                            <td>#{registro.id}</td>
+                            {!entregador && <td>{registro.nome_fantasia}</td>}
+                            <td>{formatarMoeda(registro.valor_entregador)}</td>
+                            <td>
+                              {registro.pagamento_entregador_status === "pago"
+                                ? `Pago via ${registro.pagamento_entregador_metodo === "pix" ? "Pix" : "dinheiro"}`
+                                : "Pendente"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className={styles.empty}>Ainda não há corridas concluídas no histórico.</p>
+                )}
+              </>
+            )}
+          </section>
+
+          <section className={styles.panel}>
+            <div className={styles.panelTitle}>
+              <div>
+                <h2>Relatar um problema</h2>
+                <p>O relato ficará visível para a administração e será associado à corrida escolhida.</p>
+              </div>
+            </div>
+            <form className={styles.issueForm} onSubmit={reportarOcorrencia}>
+              <label>
+                Corrida
+                <select
+                  onChange={(evento) => setNovaOcorrencia((atual) => ({
+                    ...atual,
+                    entrega_id: evento.target.value,
+                  }))}
+                  required
+                  value={novaOcorrencia.entrega_id}
+                >
+                  <option value="">Selecione uma corrida</option>
+                  {entregas.map((entrega) => (
+                    <option key={entrega.id} value={entrega.id}>
+                      #{entrega.id} — {STATUS_LABELS[entrega.status]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Tipo do problema
+                <select
+                  onChange={(evento) => setNovaOcorrencia((atual) => ({
+                    ...atual,
+                    tipo: evento.target.value,
+                  }))}
+                  value={novaOcorrencia.tipo}
+                >
+                  {Object.entries(TIPOS_OCORRENCIA).map(([valor, rotulo]) => (
+                    <option key={valor} value={valor}>{rotulo}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Descrição
+                <textarea
+                  maxLength={500}
+                  onChange={(evento) => setNovaOcorrencia((atual) => ({
+                    ...atual,
+                    descricao: evento.target.value,
+                  }))}
+                  required
+                  value={novaOcorrencia.descricao}
+                />
+              </label>
+              <button
+                className={styles.primaryButton}
+                disabled={ocupado === "reportar-ocorrencia" || !entregas.length}
+                type="submit"
+              >
+                {ocupado === "reportar-ocorrencia" ? "Enviando..." : "Enviar para administração"}
+              </button>
+            </form>
+            {ocorrencias.length > 0 && (
+              <div className={styles.list}>
+                <h3>Meus relatos</h3>
+                {ocorrencias.map((ocorrencia) => (
+                  <article className={styles.issueItem} key={ocorrencia.id}>
+                    <strong>
+                      Entrega #{ocorrencia.entrega_id} · {TIPOS_OCORRENCIA[ocorrencia.tipo]} ·{" "}
+                      {STATUS_OCORRENCIA[ocorrencia.status]}
+                    </strong>
+                    <p>{ocorrencia.descricao}</p>
+                    {ocorrencia.resolucao && <p><strong>Resolução:</strong> {ocorrencia.resolucao}</p>}
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
 
           <section className={styles.panel}>
             <div className={styles.panelTitle}>
@@ -807,6 +1098,11 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                       type="tel"
                       value={parada.cliente_telefone}
                     />
+                    {indice === 0 && (
+                      <p className={styles.formHint}>
+                        O telefone é compartilhado com o entregador atribuído à corrida para facilitar o contato da entrega.
+                      </p>
+                    )}
                     <label htmlFor={`endereco_destino_${indice}`}>Endereço completo</label>
                     <input
                       autoComplete="street-address"
@@ -837,7 +1133,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                     Adicionar destino
                   </button>
                 )}
-                <label htmlFor="valor_total">Valor total da entrega (R$)</label>
+                <label htmlFor="valor_total">Taxa da corrida (R$)</label>
                 <input
                   id="valor_total"
                   max="10000"
@@ -848,7 +1144,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                   type="number"
                 />
                 <p className={styles.formHint}>
-                  Informe o valor total da corrida. O repasse ao entregador é pago diretamente pelo estabelecimento por Pix ou dinheiro; o site apenas registra o acerto. Sem serviço de mapas, os endereços abrem como busca no Waze.
+                  Este é o valor do serviço de entrega, separado do preço dos produtos. No piloto, 100% da taxa é paga diretamente ao motoboy por Pix ou dinheiro; a plataforma não retém comissão nem processa pagamentos. O sistema apenas registra o acerto.
                 </p>
                 <button
                   className={styles.primaryButton}
@@ -941,6 +1237,28 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                     </div>
                     {entregador && <p><strong>Cliente:</strong> {entrega.cliente_nome}</p>}
                     {!entregador && <p><strong>Cliente:</strong> {entrega.cliente_nome}</p>}
+                    {entregador && entrega.estabelecimento_telefone && (
+                      <p>
+                        <strong>Contato do estabelecimento:</strong>{" "}
+                        <a href={`tel:${entrega.estabelecimento_telefone}`}>{entrega.estabelecimento_telefone}</a>
+                        {linkWhatsApp(entrega.estabelecimento_telefone, entrega.id) && (
+                          <> · <a href={linkWhatsApp(entrega.estabelecimento_telefone, entrega.id)} rel="noreferrer" target="_blank">WhatsApp</a></>
+                        )}
+                      </p>
+                    )}
+                    {!entregador && entrega.entregador_nome && (
+                      <p>
+                        <strong>Entregador:</strong> {entrega.entregador_nome}
+                        {entrega.entregador_telefone && (
+                          <>
+                            {" "}· <a href={`tel:${entrega.entregador_telefone}`}>{entrega.entregador_telefone}</a>
+                            {linkWhatsApp(entrega.entregador_telefone, entrega.id) && (
+                              <> · <a href={linkWhatsApp(entrega.entregador_telefone, entrega.id)} rel="noreferrer" target="_blank">WhatsApp</a></>
+                            )}
+                          </>
+                        )}
+                      </p>
+                    )}
                     <p><strong>Coleta:</strong> {entrega.endereco_coleta}</p>
                     <p><strong>Destinos:</strong></p>
                     <ol className={styles.destinationList}>
@@ -950,6 +1268,16 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                             {parada.cliente_nome} — {parada.endereco}
                             {parada.status === "entregue" ? " (concluído)" : ""}
                           </div>
+                          {entregador && parada.cliente_telefone && (
+                            <span>
+                              <a href={`tel:${parada.cliente_telefone}`}>
+                                Ligar para o cliente: {parada.cliente_telefone}
+                              </a>
+                              {linkWhatsApp(parada.cliente_telefone, entrega.id) && (
+                                <> · <a href={linkWhatsApp(parada.cliente_telefone, entrega.id)} rel="noreferrer" target="_blank">WhatsApp</a></>
+                              )}
+                            </span>
+                          )}
                           {usuario.tipo === "estabelecimento" && parada.status === "pendente" && (
                             <div className={styles.codeActions}>
                               {codigosConfirmacao[parada.id] ? (
@@ -985,6 +1313,21 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                       <strong>{entregador ? "Você recebe" : "Valor total"}:</strong>{" "}
                       {formatarMoeda(entregador ? entrega.valor_entregador : entrega.valor_total)}
                     </p>
+                    {entrega.historico?.length > 0 && (
+                      <details className={styles.timeline}>
+                        <summary>Acompanhar etapas da corrida</summary>
+                        <ol>
+                          {entrega.historico.map((evento) => (
+                            <li key={evento.id}>
+                              <span>{evento.descricao}</span>
+                              <time dateTime={new Date(evento.criado_em).toISOString()}>
+                                {formatarDataHora(evento.criado_em)}
+                              </time>
+                            </li>
+                          ))}
+                        </ol>
+                      </details>
+                    )}
                     {usuario.tipo === "estabelecimento" && (
                       <p>
                         <strong>Repasse ao entregador:</strong>{" "}

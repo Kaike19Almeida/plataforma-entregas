@@ -12,7 +12,7 @@ const TARIFA_BASE = lerConfiguracao("DELIVERY_BASE_FARE", 5, 0, 10000);
 const VALOR_POR_KM = lerConfiguracao("DELIVERY_PRICE_PER_KM", 2, 0, 10000);
 const PERCENTUAL_ENTREGADOR = lerConfiguracao(
   "DELIVERY_COURIER_SHARE",
-  0.8,
+  1,
   0,
   1
 );
