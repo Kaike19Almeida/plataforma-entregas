@@ -41,7 +41,7 @@ async function authMiddleware(req, res, next) {
     }
 
     const [usuarios] = await conexao.query(
-      "SELECT id, tipo, ativo FROM usuarios WHERE id = ?",
+      "SELECT id, nome, email, tipo, ativo FROM usuarios WHERE id = ?",
       [Number(payload.id)]
     );
 
@@ -51,7 +51,12 @@ async function authMiddleware(req, res, next) {
       });
     }
 
-    req.usuario = { id: usuarios[0].id, tipo: usuarios[0].tipo };
+    req.usuario = {
+      id: usuarios[0].id,
+      nome: usuarios[0].nome,
+      email: usuarios[0].email,
+      tipo: usuarios[0].tipo,
+    };
     return next();
   } catch (_erro) {
     const errosDeToken = [

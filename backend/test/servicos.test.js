@@ -15,6 +15,7 @@ const {
 const { validarEndpointPush } = require("../src/services/notificacoesPush");
 const { calcularPreco, tarifaPorDistancia } = require("../src/services/precos");
 const { criarTokenCotacao, validarTokenCotacao } = require("../src/services/cotacaoEntrega");
+const { validarAlteracaoConta } = require("../src/utils/administracao");
 const {
   ErroRota,
   calcularRotaEntrega,
@@ -297,4 +298,18 @@ test("aceita apenas endpoints HTTPS de serviços de push conhecidos", () => {
   );
   assert.equal(validarEndpointPush("http://localhost:3000/internal"), false);
   assert.equal(validarEndpointPush("https://example.com/push"), false);
+});
+
+test("valida bloqueio e reativação administrativa com motivo obrigatório", () => {
+  assert.deepEqual(validarAlteracaoConta(false, "  Conta duplicada.  "), {
+    ativo: false,
+    motivo: "Conta duplicada.",
+  });
+  assert.deepEqual(validarAlteracaoConta(1, "Cadastro conferido."), {
+    ativo: true,
+    motivo: "Cadastro conferido.",
+  });
+  assert.match(validarAlteracaoConta("false", "Motivo válido").erro, /ativa ou bloqueada/);
+  assert.match(validarAlteracaoConta(false, "não").erro, /5 a 300/);
+  assert.match(validarAlteracaoConta(false, "x".repeat(301)).erro, /5 a 300/);
 });

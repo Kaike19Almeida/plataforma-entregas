@@ -40,6 +40,10 @@ const STATUS_SUPORTE = {
   encerrada: "Encerrada",
 };
 const LINHAS_POR_PAGINA = 30;
+const TIPOS_USUARIO_ADMIN = {
+  estabelecimento: "Loja",
+  entregador: "Motoboy",
+};
 
 async function requisitar(caminho, opcoes = {}) {
   const token = window.localStorage.getItem("token");
@@ -235,7 +239,23 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
     descricao: "",
   });
   const [resolucoes, setResolucoes] = useState({});
-  const [secaoAtiva, setSecaoAtiva] = useState("corridas");
+  const [secaoAtiva, setSecaoAtiva] = useState(
+    usuario.tipo === "admin" ? "visao-geral" : "corridas"
+  );
+  const [resumoAdmin, setResumoAdmin] = useState(null);
+  const [usuariosAdmin, setUsuariosAdmin] = useState([]);
+  const [auditoriaAdmin, setAuditoriaAdmin] = useState([]);
+  const [filtrosAdminRascunho, setFiltrosAdminRascunho] = useState({
+    tipo: "todos",
+    status: "todos",
+    busca: "",
+  });
+  const [filtrosAdmin, setFiltrosAdmin] = useState({
+    tipo: "todos",
+    status: "todos",
+    busca: "",
+  });
+  const [motivosAdmin, setMotivosAdmin] = useState({});
   const [cotacao, setCotacao] = useState(null);
   const [conversasSuporte, setConversasSuporte] = useState([]);
   const [conversaAtiva, setConversaAtiva] = useState(null);
@@ -256,11 +276,25 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
     setErro("");
     try {
       if (usuario.tipo === "admin") {
-        const [dadosEntregas, dadosOcorrencias, dadosSuporte] = await Promise.all([
+        const parametros = new URLSearchParams(filtrosAdmin);
+        const [
+          dadosResumo,
+          dadosUsuarios,
+          dadosAuditoria,
+          dadosEntregas,
+          dadosOcorrencias,
+          dadosSuporte,
+        ] = await Promise.all([
+          requisitar("/api/admin/resumo"),
+          requisitar(`/api/admin/usuarios?${parametros.toString()}`),
+          requisitar("/api/admin/auditoria"),
           requisitar("/api/entregas"),
           requisitar("/api/entregas/ocorrencias"),
           requisitar("/api/suporte"),
         ]);
+        setResumoAdmin(dadosResumo);
+        setUsuariosAdmin(dadosUsuarios.usuarios);
+        setAuditoriaAdmin(dadosAuditoria.registros);
         setEntregas(dadosEntregas.entregas);
         setOcorrencias(dadosOcorrencias.ocorrencias);
         setConversasSuporte(dadosSuporte.conversas);
@@ -300,7 +334,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
     } finally {
       setCarregando(false);
     }
-  }, [entregador, usuario.tipo]);
+  }, [entregador, filtrosAdmin, usuario.tipo]);
 
   useEffect(() => {
     const primeiraAtualizacao = window.setTimeout(atualizarPainel, 0);
@@ -713,6 +747,37 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
     );
   }
 
+  function aplicarFiltrosAdmin(evento) {
+    evento.preventDefault();
+    setFiltrosAdmin({ ...filtrosAdminRascunho });
+  }
+
+  async function alterarStatusConta(conta) {
+    const motivo = motivosAdmin[conta.id] || "";
+    if (motivo.trim().length < 5 || motivo.trim().length > 300) {
+      setErro("Informe o motivo da alteração com 5 a 300 caracteres.");
+      return;
+    }
+    await executarAcao(
+      `conta-admin-${conta.id}`,
+      async () => {
+        await requisitar(`/api/admin/usuarios/${conta.id}/status`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            ativo: !Boolean(Number(conta.ativo)),
+            motivo,
+          }),
+        });
+        setMotivosAdmin((atuais) => {
+          const restantes = { ...atuais };
+          delete restantes[conta.id];
+          return restantes;
+        });
+      },
+      Boolean(Number(conta.ativo)) ? "Conta bloqueada." : "Conta reativada."
+    );
+  }
+
   const localizacaoCompleta =
     perfil?.latitude !== null && perfil?.latitude !== undefined &&
     perfil?.longitude !== null && perfil?.longitude !== undefined;
@@ -760,8 +825,8 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
           <section className={styles.welcome}>
             <div>
               <p className={styles.eyebrow}>PAINEL ADMINISTRATIVO</p>
-              <h1>Consulta de entregas</h1>
-              <p>Acompanhe os serviços cadastrados na plataforma.</p>
+              <h1>Administração da plataforma</h1>
+              <p>Visão geral, gestão de lojas e motoboys e atendimento das conversas de suporte.</p>
             </div>
             <button
               className={styles.refreshButton}
@@ -779,8 +844,11 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
 
           <nav className={styles.sectionNav} aria-label="Áreas de trabalho">
             {[
+              ["visao-geral", "Visão geral"],
+              ["contas", "Lojas e motoboys"],
               ["corridas", "Corridas"],
               ["suporte", "Suporte"],
+              ["historico", "Histórico administrativo"],
             ].map(([valor, rotulo]) => (
               <button
                 aria-current={secaoAtiva === valor ? "page" : undefined}
@@ -796,6 +864,207 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
               </button>
             ))}
           </nav>
+
+          <section className={styles.panel} hidden={secaoAtiva !== "visao-geral"}>
+            <div className={styles.panelTitle}>
+              <div>
+                <h2>Resumo da plataforma</h2>
+                <p>Contas cadastradas, operação de entregas e chamados de suporte.</p>
+              </div>
+            </div>
+            <div className={styles.adminCards}>
+              {[
+                ["Lojas cadastradas", resumoAdmin?.contas?.lojas],
+                ["Lojas ativas", resumoAdmin?.contas?.lojas_ativas],
+                ["Motoboys cadastrados", resumoAdmin?.contas?.motoboys],
+                ["Motoboys ativos", resumoAdmin?.contas?.motoboys_ativos],
+                ["Corridas em andamento", resumoAdmin?.corridas?.em_andamento],
+                ["Chamados abertos", resumoAdmin?.suporte?.abertas],
+              ].map(([titulo, valor]) => (
+                <article className={styles.adminCard} key={titulo}>
+                  <span>{titulo}</span>
+                  <strong>{valor === undefined || valor === null ? "—" : Number(valor).toLocaleString("pt-BR")}</strong>
+                </article>
+              ))}
+            </div>
+            {resumoAdmin && (
+              <p className={styles.tableSummary}>
+                Lojas bloqueadas: {Number(resumoAdmin.contas.lojas_bloqueadas || 0).toLocaleString("pt-BR")} ·{" "}
+                Motoboys bloqueados: {Number(resumoAdmin.contas.motoboys_bloqueados || 0).toLocaleString("pt-BR")} ·{" "}
+                Corridas totais: {Number(resumoAdmin.corridas.total || 0).toLocaleString("pt-BR")} ·{" "}
+                Concluídas: {Number(resumoAdmin.corridas.concluidas || 0).toLocaleString("pt-BR")} ·{" "}
+                Canceladas: {Number(resumoAdmin.corridas.canceladas || 0).toLocaleString("pt-BR")}
+              </p>
+            )}
+          </section>
+
+          <section className={`${styles.panel} ${styles.adminPanel}`} hidden={secaoAtiva !== "contas"}>
+            <form className={styles.adminToolbar} onSubmit={aplicarFiltrosAdmin}>
+              <label>
+                <span>Tipo de conta</span>
+                <select
+                  onChange={(evento) => setFiltrosAdminRascunho((atual) => ({ ...atual, tipo: evento.target.value }))}
+                  value={filtrosAdminRascunho.tipo}
+                >
+                  <option value="todos">Lojas e motoboys</option>
+                  <option value="estabelecimento">Lojas</option>
+                  <option value="entregador">Motoboys</option>
+                </select>
+              </label>
+              <label>
+                <span>Situação</span>
+                <select
+                  onChange={(evento) => setFiltrosAdminRascunho((atual) => ({ ...atual, status: evento.target.value }))}
+                  value={filtrosAdminRascunho.status}
+                >
+                  <option value="todos">Todas</option>
+                  <option value="ativos">Ativas</option>
+                  <option value="bloqueados">Bloqueadas</option>
+                </select>
+              </label>
+              <label className={styles.adminSearch}>
+                <span>Buscar por nome, e-mail, telefone ou perfil</span>
+                <input
+                  maxLength={150}
+                  onChange={(evento) => setFiltrosAdminRascunho((atual) => ({ ...atual, busca: evento.target.value }))}
+                  value={filtrosAdminRascunho.busca}
+                />
+              </label>
+              <button className={styles.primaryButton} disabled={carregando} type="submit">
+                Filtrar contas
+              </button>
+            </form>
+
+            <p className={styles.tableSummary}>
+              Exibindo até 200 contas por consulta. Motivos de bloqueio e reativação ficam registrados no histórico.
+            </p>
+            <div className={styles.tableScroll}>
+              <table className={styles.adminTable}>
+                <thead>
+                  <tr>
+                    <th scope="col">Conta</th>
+                    <th scope="col">Tipo</th>
+                    <th scope="col">Perfil</th>
+                    <th scope="col">Cadastro</th>
+                    <th scope="col">Situação</th>
+                    <th scope="col">Motivo obrigatório</th>
+                    <th scope="col">Ação</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {usuariosAdmin.map((conta) => {
+                    const ativa = Boolean(Number(conta.ativo));
+                    const chaveAcao = `conta-admin-${conta.id}`;
+                    return (
+                      <tr key={conta.id}>
+                        <td>
+                          <strong>{conta.nome}</strong>
+                          <small>{conta.email}</small>
+                          <small>{conta.telefone || "Sem telefone"}</small>
+                        </td>
+                        <td>{TIPOS_USUARIO_ADMIN[conta.tipo]}</td>
+                        <td>
+                          {conta.tipo === "estabelecimento" ? (
+                            <>
+                              <strong>{conta.nome_fantasia || "Perfil não cadastrado"}</strong>
+                              {conta.endereco && <small>{conta.endereco}</small>}
+                            </>
+                          ) : (
+                            <>
+                              <strong>{conta.tipo_veiculo || "Perfil não cadastrado"}</strong>
+                              <small>{conta.placa ? `Placa: ${conta.placa}` : "Sem placa informada"}</small>
+                              {conta.tipo_veiculo && (
+                                <small>{Boolean(Number(conta.disponivel)) ? "Disponível para ofertas" : "Indisponível"}</small>
+                              )}
+                            </>
+                          )}
+                        </td>
+                        <td>{formatarDataHora(conta.criado_em)}</td>
+                        <td>
+                          <span className={`${styles.statusBadge} ${ativa ? styles.status_entregue : styles.status_cancelada}`}>
+                            {ativa ? "Ativa" : "Bloqueada"}
+                          </span>
+                        </td>
+                        <td>
+                          <input
+                            aria-label={`Motivo para ${ativa ? "bloquear" : "reativar"} ${conta.nome}`}
+                            className={styles.adminReason}
+                            maxLength={300}
+                            onChange={(evento) => setMotivosAdmin((atual) => ({
+                              ...atual,
+                              [conta.id]: evento.target.value,
+                            }))}
+                            placeholder="Mínimo 5 caracteres"
+                            value={motivosAdmin[conta.id] || ""}
+                          />
+                        </td>
+                        <td>
+                          <button
+                            className={ativa ? styles.secondaryButton : styles.primaryButton}
+                            disabled={ocupado === chaveAcao}
+                            onClick={() => alterarStatusConta(conta)}
+                            type="button"
+                          >
+                            {ocupado === chaveAcao ? "Salvando..." : ativa ? "Bloquear" : "Reativar"}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {!usuariosAdmin.length && (
+                    <tr>
+                      <td className={styles.tableEmpty} colSpan={7}>
+                        {carregando ? "Carregando contas..." : "Nenhuma loja ou motoboy encontrado."}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className={`${styles.panel} ${styles.adminPanel}`} hidden={secaoAtiva !== "historico"}>
+            <div className={styles.panelTitle}>
+              <div>
+                <h2>Histórico administrativo</h2>
+                <p>Alterações de situação de contas, com administrador, data e motivo.</p>
+              </div>
+            </div>
+            <div className={styles.tableScroll}>
+              <table className={styles.adminTable}>
+                <thead>
+                  <tr>
+                    <th scope="col">Quando</th>
+                    <th scope="col">Administrador</th>
+                    <th scope="col">Conta alterada</th>
+                    <th scope="col">Ação</th>
+                    <th scope="col">Motivo</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {auditoriaAdmin.map((registro) => (
+                    <tr key={registro.id}>
+                      <td>{formatarDataHora(registro.criado_em)}</td>
+                      <td>{registro.administrador_email_snapshot}</td>
+                      <td>
+                        <strong>{registro.usuario_nome_snapshot}</strong>
+                        <small>{registro.usuario_email_snapshot} · {TIPOS_USUARIO_ADMIN[registro.tipo_usuario]}</small>
+                      </td>
+                      <td>{registro.acao === "bloqueio" ? "Bloqueio" : "Reativação"}</td>
+                      <td>{registro.motivo}</td>
+                    </tr>
+                  ))}
+                  {!auditoriaAdmin.length && (
+                    <tr>
+                      <td className={styles.tableEmpty} colSpan={5}>
+                        {carregando ? "Carregando histórico..." : "Nenhuma alteração administrativa registrada."}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
 
           <section className={`${styles.panel} ${styles.adminPanel}`} hidden={secaoAtiva !== "corridas"}>
             <div className={styles.adminToolbar}>

@@ -132,6 +132,33 @@
   overflow: hidden;
 }
 
+.adminCards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.adminCard {
+  display: grid;
+  gap: 10px;
+  padding: 18px;
+  border: 1px solid #e8edf4;
+  border-radius: 12px;
+  background: #fafbfd;
+}
+
+.adminCard span {
+  color: #77849a;
+  font-size: 12px;
+}
+
+.adminCard strong {
+  color: #17243a;
+  font-size: 26px;
+  letter-spacing: -0.04em;
+}
+
 .adminToolbar {
   display: flex;
   align-items: flex-end;
@@ -158,6 +185,52 @@
   color: #344158;
   font: inherit;
   font-size: 13px;
+}
+
+.adminSearch {
+  display: grid;
+  min-width: min(280px, 100%);
+  flex: 1;
+  gap: 6px;
+  color: #56647a;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.adminSearch input,
+.adminReason {
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid #dce3ed;
+  border-radius: 8px;
+  background: #fff;
+  color: #344158;
+  font: inherit;
+  font-size: 13px;
+}
+
+.adminReason {
+  min-width: 180px;
+}
+
+.adminTable td strong,
+.adminTable td small {
+  display: block;
+}
+
+.adminTable td small {
+  margin-top: 4px;
+  color: #77849a;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.adminToolbar input:focus,
+.adminReason:focus {
+  border-color: #6ea2ee;
+  outline: 0;
+  box-shadow: 0 0 0 3px rgba(59, 131, 236, 0.13);
 }
 
 .autoRefresh {
@@ -1012,6 +1085,15 @@
     align-items: stretch;
     flex-direction: column;
     padding: 0 18px 16px;
+  }
+
+  .adminCards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .adminSearch,
+  .adminReason {
+    width: 100%;
   }
 
   .adminToolbar select {

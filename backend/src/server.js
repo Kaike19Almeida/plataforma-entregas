@@ -8,6 +8,7 @@ const entregadoresRoutes = require("./routes/entregadores");
 const entregasRoutes = require("./routes/entregas");
 const notificacoesRoutes = require("./routes/notificacoes");
 const suporteRoutes = require("./routes/suporte");
+const administracaoRoutes = require("./routes/administracao");
 const authMiddleware = require("./middlewares/authMiddleware");
 const autorizarTipo = require("./middlewares/autorizarTipo");
 
@@ -42,6 +43,7 @@ app.use("/api/entregadores", entregadoresRoutes);
 app.use("/api/entregas", entregasRoutes);
 app.use("/api/notificacoes", notificacoesRoutes);
 app.use("/api/suporte", suporteRoutes);
+app.use("/api/admin", administracaoRoutes);
 
 app.get("/api/health", (req, res) => {
   res.status(200).json({ status: "ok" });

@@ -95,6 +95,30 @@ Para habilitar as conversas de suporte, execute uma única vez
 `backend/sql/migration_suporte.sql` depois das demais migrações e antes de
 publicar esta versão.
 
+Para habilitar o painel geral de lojas e motoboys, execute uma única vez
+`backend/sql/migration_administracao.sql` no banco `rota_conecta`, depois das
+demais migrações e antes de publicar esta versão. Bancos novos já recebem a
+tabela pelo `schema.sql`.
+
+O painel administrativo fica disponível somente para contas cujo tipo seja
+`admin`. O cadastro público não permite criar administradores. Para conceder
+esse acesso, use uma conexão autorizada ao banco e altere somente o e-mail
+confiável escolhido:
+
+```sql
+UPDATE usuarios
+SET tipo = 'admin'
+WHERE email = 'SEU_EMAIL'
+  AND tipo IN ('estabelecimento', 'entregador');
+```
+
+O painel reúne indicadores, lista e busca de lojas e motoboys, permite bloquear
+ou reativar contas com justificativa e mantém histórico da ação e de quem a
+realizou. Bloquear um motoboy também o deixa indisponível para novas ofertas.
+O administrador também vê e responde às conversas de suporte e acompanha
+ocorrências; senhas nunca são exibidas. O histórico de ações administrativas é
+carregado para até 200 registros mais recentes.
+
 ### Fluxo de operação e teste
 
 1. Use contas e dados fictícios; o estabelecimento cria a corrida e compartilha
