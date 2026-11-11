@@ -199,6 +199,7 @@ test("consulta LocationIQ para endereço, coleta e rota sem expor a chave ao cli
     assert.ok(urls[0].pathname.endsWith("/reverse"));
     assert.ok(urls[1].pathname.endsWith("/search"));
     assert.ok(urls[2].pathname.includes("/directions/driving/"));
+    assert.ok(!urls[2].pathname.endsWith(".json"));
   } finally {
     global.fetch = fetchAnterior;
     if (chaveAnterior === undefined) {

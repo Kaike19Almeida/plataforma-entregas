@@ -226,7 +226,7 @@ async function calcularDistanciaRota(coleta, destinos) {
     `${coleta.longitude},${coleta.latitude}`,
     ...destinos.map((destino) => `${destino.longitude},${destino.latitude}`),
   ].join(";");
-  const url = criarUrlLocationIQ(`directions/driving/${coordenadas}.json`, {
+  const url = criarUrlLocationIQ(`directions/driving/${coordenadas}`, {
     overview: "false",
     steps: "false",
     alternatives: "false",
