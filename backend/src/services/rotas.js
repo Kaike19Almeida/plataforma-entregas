@@ -1,9 +1,10 @@
 const CACHE_DURACAO_MS = 24 * 60 * 60 * 1000;
 const CACHE_LIMITE = 1000;
 const TEMPO_LIMITE_MS = 10000;
-const cacheGeocodificacao = new Map();
-let filaGeocodificacao = Promise.resolve();
-let ultimaConsultaGeocodificacao = 0;
+const INTERVALO_CONSULTA_MS = 1100;
+const cacheLocationIQ = new Map();
+let filaConsultas = Promise.resolve();
+let ultimaConsulta = 0;
 
 class ErroRota extends Error {
   constructor(mensagem, status = 503) {
@@ -73,24 +74,36 @@ function gerarConsultasEndereco(endereco) {
   return [...new Set(consultas)];
 }
 
-function consultarNominatim(url, chaveCache) {
-  const emCache = cacheGeocodificacao.get(chaveCache);
+function criarUrlLocationIQ(caminho, parametros) {
+  const chave = process.env.LOCATIONIQ_API_KEY;
+  if (!chave) {
+    throw new ErroRota(
+      "O serviço de mapas ainda não foi configurado. Adicione a chave LOCATIONIQ_API_KEY no servidor.",
+      503
+    );
+  }
+  const url = new URL(`https://us1.locationiq.com/v1/${caminho}`);
+  url.search = new URLSearchParams({ ...parametros, key: chave }).toString();
+  return url.toString();
+}
+
+function consultarLocationIQ(url, chaveCache) {
+  const emCache = cacheLocationIQ.get(chaveCache);
   if (emCache && emCache.expiraEm > Date.now()) {
     return Promise.resolve(emCache.valor);
   }
 
-  const consulta = filaGeocodificacao.then(async () => {
-    const espera = Math.max(0, 1000 - (Date.now() - ultimaConsultaGeocodificacao));
+  const consulta = filaConsultas.then(async () => {
+    const espera = Math.max(0, INTERVALO_CONSULTA_MS - (Date.now() - ultimaConsulta));
     if (espera) {
       await new Promise((resolve) => setTimeout(resolve, espera));
     }
-    ultimaConsultaGeocodificacao = Date.now();
+    ultimaConsulta = Date.now();
 
     let resposta;
     try {
       resposta = await fetch(url, {
         headers: {
-          "User-Agent": "RotaConecta/1.0 (delivery pricing pilot)",
           Accept: "application/json",
         },
         signal: AbortSignal.timeout(TEMPO_LIMITE_MS),
@@ -98,24 +111,39 @@ function consultarNominatim(url, chaveCache) {
     } catch (erro) {
       throw new ErroRota("O serviço de mapas não respondeu. Tente novamente em instantes.");
     }
+    if (resposta.status === 401 || resposta.status === 403) {
+      throw new ErroRota(
+        "A chave do serviço de mapas é inválida ou não tem acesso. Confira LOCATIONIQ_API_KEY no servidor."
+      );
+    }
+    if (resposta.status === 429) {
+      throw new ErroRota(
+        "O limite de consultas do serviço de mapas foi atingido. Aguarde um pouco e tente novamente."
+      );
+    }
     if (!resposta.ok) {
       throw new ErroRota("O serviço de mapas está temporariamente indisponível.");
     }
 
-    const dados = await resposta.json();
-    if (cacheGeocodificacao.size >= CACHE_LIMITE) {
-      const chaveAntiga = cacheGeocodificacao.keys().next().value;
+    let dados;
+    try {
+      dados = await resposta.json();
+    } catch (erro) {
+      throw new ErroRota("O serviço de mapas retornou uma resposta inválida.");
+    }
+    if (cacheLocationIQ.size >= CACHE_LIMITE) {
+      const chaveAntiga = cacheLocationIQ.keys().next().value;
       if (chaveAntiga) {
-        cacheGeocodificacao.delete(chaveAntiga);
+        cacheLocationIQ.delete(chaveAntiga);
       }
     }
-    cacheGeocodificacao.set(chaveCache, {
+    cacheLocationIQ.set(chaveCache, {
       valor: dados,
       expiraEm: Date.now() + CACHE_DURACAO_MS,
     });
     return dados;
   });
-  filaGeocodificacao = consulta.catch(() => {});
+  filaConsultas = consulta.catch(() => {});
   return consulta;
 }
 
@@ -129,15 +157,18 @@ async function obterCoordenadasParada(endereco) {
     /^(.*\D)\s+\d{1,6}[a-z]?$/i.test(semLocalidade[0] || "");
   for (const [indice, textoConsulta] of consultasEndereco.entries()) {
     const consulta = new URLSearchParams({
-      format: "jsonv2",
+      format: "json",
       addressdetails: "1",
       limit: "5",
       countrycodes: "br",
       q: textoConsulta,
+      normalizecity: "1",
+      normalizeaddress: "1",
+      "accept-language": "pt-BR",
     });
     const chaveCache = `busca:${normalizarLocalizacao(textoConsulta)}`;
-    const resultados = await consultarNominatim(
-      `https://nominatim.openstreetmap.org/search?${consulta.toString()}`,
+    const resultados = await consultarLocationIQ(
+      criarUrlLocationIQ("search", Object.fromEntries(consulta)),
       chaveCache
     );
     const resultado = resultados.find((item) => localEmSaoCarlos(item.address || {}));
@@ -160,16 +191,18 @@ async function obterCoordenadasParada(endereco) {
 }
 
 async function validarColetaEmSaoCarlos(latitude, longitude) {
-  const consulta = new URLSearchParams({
-    format: "jsonv2",
+  const parametros = {
+    format: "json",
     addressdetails: "1",
     lat: String(latitude),
     lon: String(longitude),
-    zoom: "10",
-  });
+    normalizecity: "1",
+    normalizeaddress: "1",
+    "accept-language": "pt-BR",
+  };
   const chaveCache = `reversa:${Number(latitude).toFixed(4)},${Number(longitude).toFixed(4)}`;
-  const resultado = await consultarNominatim(
-    `https://nominatim.openstreetmap.org/reverse?${consulta.toString()}`,
+  const resultado = await consultarLocationIQ(
+    criarUrlLocationIQ("reverse", parametros),
     chaveCache
   );
   if (!resultado || !localEmSaoCarlos(resultado.address || {})) {
@@ -182,20 +215,20 @@ async function calcularDistanciaRota(coleta, destinos) {
     `${coleta.longitude},${coleta.latitude}`,
     ...destinos.map((destino) => `${destino.longitude},${destino.latitude}`),
   ].join(";");
-  let resposta;
+  const url = criarUrlLocationIQ(`directions/driving/${coordenadas}.json`, {
+    overview: "false",
+    steps: "false",
+    alternatives: "false",
+  });
+  let dados;
   try {
-    resposta = await fetch(
-      `https://router.project-osrm.org/route/v1/driving/${coordenadas}?overview=false&steps=false`,
-      { signal: AbortSignal.timeout(TEMPO_LIMITE_MS) }
-    );
+    dados = await consultarLocationIQ(url, `rota:${coordenadas}`);
   } catch (erro) {
+    if (erro instanceof ErroRota) {
+      throw erro;
+    }
     throw new ErroRota("O cálculo da rota está indisponível. Tente novamente em instantes.");
   }
-  if (!resposta.ok) {
-    throw new ErroRota("O cálculo da rota está temporariamente indisponível.");
-  }
-
-  const dados = await resposta.json();
   if (dados.code !== "Ok" || !dados.routes || !dados.routes.length) {
     throw new ErroRota("Não foi possível calcular uma rota para os endereços informados.", 400);
   }

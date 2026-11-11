@@ -16,6 +16,8 @@ const { validarEndpointPush } = require("../src/services/notificacoesPush");
 const { calcularPreco, tarifaPorDistancia } = require("../src/services/precos");
 const { criarTokenCotacao, validarTokenCotacao } = require("../src/services/cotacaoEntrega");
 const {
+  ErroRota,
+  calcularRotaEntrega,
   gerarConsultasEndereco,
   normalizarEnderecoParaBusca,
 } = require("../src/services/rotas");
@@ -142,6 +144,69 @@ test("tenta consultas de endereço progressivamente mais simples", () => {
       "Rua das Flores, São Carlos, São Paulo, Brasil",
     ]
   );
+});
+
+test("informa quando a chave do serviço de mapas não está configurada", async () => {
+  const chaveAnterior = process.env.LOCATIONIQ_API_KEY;
+  delete process.env.LOCATIONIQ_API_KEY;
+  try {
+    await assert.rejects(
+      calcularRotaEntrega(
+        { latitude: -22.01, longitude: -47.89 },
+        ["Rua das Flores, 123"]
+      ),
+      (erro) => erro instanceof ErroRota && /LOCATIONIQ_API_KEY/.test(erro.message)
+    );
+  } finally {
+    if (chaveAnterior !== undefined) {
+      process.env.LOCATIONIQ_API_KEY = chaveAnterior;
+    }
+  }
+});
+
+test("consulta LocationIQ para endereço, coleta e rota sem expor a chave ao cliente", async () => {
+  const chaveAnterior = process.env.LOCATIONIQ_API_KEY;
+  const fetchAnterior = global.fetch;
+  const urls = [];
+  process.env.LOCATIONIQ_API_KEY = "chave-de-teste";
+  global.fetch = async (entrada) => {
+    const url = new URL(entrada);
+    urls.push(url);
+    let dados;
+    if (url.pathname.endsWith("/reverse")) {
+      dados = { address: { city: "São Carlos", state: "São Paulo" } };
+    } else if (url.pathname.endsWith("/search")) {
+      dados = [{
+        lat: "-22.02",
+        lon: "-47.9",
+        address: { city: "São Carlos", state: "São Paulo" },
+      }];
+    } else {
+      dados = { code: "Ok", routes: [{ distance: 2500 }] };
+    }
+    return { ok: true, status: 200, json: async () => dados };
+  };
+  try {
+    const resultado = await calcularRotaEntrega(
+      { latitude: -22.0101, longitude: -47.8901 },
+      ["Rua LocationIQ Teste, 123"]
+    );
+    assert.equal(resultado.distanciaKm, 2.5);
+    assert.equal(resultado.enderecosAproximados, false);
+    assert.equal(urls.length, 3);
+    assert.ok(urls.every((url) => url.hostname === "us1.locationiq.com"));
+    assert.ok(urls.every((url) => url.searchParams.get("key") === "chave-de-teste"));
+    assert.ok(urls[0].pathname.endsWith("/reverse"));
+    assert.ok(urls[1].pathname.endsWith("/search"));
+    assert.ok(urls[2].pathname.includes("/directions/driving/"));
+  } finally {
+    global.fetch = fetchAnterior;
+    if (chaveAnterior === undefined) {
+      delete process.env.LOCATIONIQ_API_KEY;
+    } else {
+      process.env.LOCATIONIQ_API_KEY = chaveAnterior;
+    }
+  }
 });
 
 test("gera códigos de entrega de seis dígitos e valida com hash", () => {

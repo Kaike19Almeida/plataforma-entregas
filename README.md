@@ -35,11 +35,19 @@ ofertas. O motoboy vê a distância aproximada até a coleta em linha reta e a
 distância de rota da corrida. Cada oferta expira em dois minutos; o
 estabelecimento pode solicitar uma nova busca.
 
-O cálculo de rota do piloto usa Nominatim e OSRM públicos, sem garantia de
-disponibilidade ou prazo. Os endereços de coleta e destino são enviados a esses
-serviços; nomes e telefones não são enviados. Antes de operar em escala, troque
-por um serviço de rotas com disponibilidade apropriada, reveja a política de
-privacidade e informe claramente o compartilhamento de endereços.
+O piloto usa o plano gratuito do LocationIQ para localizar endereços e calcular
+rotas. O plano anuncia até 5.000 consultas por dia e 60 por minuto; consulte
+[preços e condições atuais](https://locationiq.com/pricing). A API aplica
+intervalo entre consultas e cache, mas o plano gratuito não oferece garantia de
+disponibilidade. Cadastre uma conta em LocationIQ e configure a chave como
+`LOCATIONIQ_API_KEY` no ambiente privado do backend (no Render, em
+**Environment**); nunca coloque a chave no frontend, no Git ou em mensagens.
+O plano gratuito exige atribuição com link para LocationIQ na interface.
+
+Os endereços e coordenadas de coleta e destinos são enviados ao LocationIQ para
+geocodificação e cálculo de rota; nomes e telefones não são enviados. Antes de
+operar em escala, reveja a política de privacidade, informe claramente o
+compartilhamento de endereços e avalie um plano com disponibilidade apropriada.
 
 O painel separa Corridas, Financeiro, Suporte e Perfil. O suporte permite
 conversas privadas em formato de chamado, atualizadas periodicamente; não é chat

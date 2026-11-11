@@ -30,6 +30,8 @@ services:
         sync: false
       - key: CORS_ORIGINS
         sync: false
+      - key: LOCATIONIQ_API_KEY
+        sync: false
       - key: VAPID_PUBLIC_KEY
         sync: false
       - key: VAPID_PRIVATE_KEY

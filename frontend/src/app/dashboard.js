@@ -1461,7 +1461,8 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
               <form className={styles.form} onSubmit={criarEntrega}>
                 <p><strong>Coleta:</strong> {perfil.endereco}</p>
                 <p className={styles.formHint}>
-                  A tarifa usa a rota pelas ruas da coleta até os destinos. Endereços são consultados no OpenStreetMap/OSRM para obter a rota; nomes e telefones não são enviados ao serviço de mapas.
+                  A tarifa usa a rota pelas ruas da coleta até os destinos. Os endereços são consultados para obter a rota; nomes e telefones não são enviados.
+                  {" "}<a href="https://locationiq.com" rel="noreferrer" target="_blank">Search by LocationIQ.com</a>
                 </p>
                 <div className={styles.stopsHeader}>
                   <strong>Endereços de entrega</strong>
