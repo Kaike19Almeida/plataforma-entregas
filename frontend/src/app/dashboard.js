@@ -1416,33 +1416,6 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                 </button>
               </div>
             )}
-            {entregador && (
-              <div className={styles.pushSettings}>
-                <div>
-                  <strong>Avisos de novas corridas</strong>
-                  <p>{pushMensagem || "Ative os avisos deste dispositivo."}</p>
-                </div>
-                {pushAtivo ? (
-                  <button
-                    className={styles.secondaryButton}
-                    disabled={pushOcupado}
-                    onClick={desativarNotificacoes}
-                    type="button"
-                  >
-                    {pushOcupado ? "Salvando..." : "Desativar avisos"}
-                  </button>
-                ) : (
-                  <button
-                    className={styles.secondaryButton}
-                    disabled={pushOcupado || !pushConfigurado}
-                    onClick={ativarNotificacoes}
-                    type="button"
-                  >
-                    {pushOcupado ? "Ativando..." : "Ativar avisos neste dispositivo"}
-                  </button>
-                )}
-              </div>
-            )}
           </section>
 
           {!entregador && (
@@ -1568,6 +1541,31 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                   <h2>Ofertas recebidas</h2>
                   <p>{ofertas.length ? `${ofertas.length} oferta(s) aguardando sua resposta.` : "As novas ofertas aparecerão aqui."}</p>
                 </div>
+              </div>
+              <div className={styles.pushSettings}>
+                <div>
+                  <strong>Avisos de novas corridas</strong>
+                  <p role="status">{pushMensagem || "Ative os avisos neste dispositivo para receber ofertas."}</p>
+                </div>
+                {pushAtivo ? (
+                  <button
+                    className={styles.secondaryButton}
+                    disabled={pushOcupado}
+                    onClick={desativarNotificacoes}
+                    type="button"
+                  >
+                    {pushOcupado ? "Salvando..." : "Desativar avisos"}
+                  </button>
+                ) : (
+                  <button
+                    className={styles.primaryButton}
+                    disabled={pushOcupado}
+                    onClick={ativarNotificacoes}
+                    type="button"
+                  >
+                    {pushOcupado ? "Ativando..." : "Ativar avisos neste dispositivo"}
+                  </button>
+                )}
               </div>
               {ofertas.length ? (
                 <div className={styles.list}>
