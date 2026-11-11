@@ -34,6 +34,11 @@ const STATUS_OCORRENCIA = {
   em_analise: "Em análise",
   resolvida: "Resolvida",
 };
+const STATUS_SUPORTE = {
+  aberta: "Aberta",
+  respondida: "Respondida",
+  encerrada: "Encerrada",
+};
 const LINHAS_POR_PAGINA = 30;
 
 async function requisitar(caminho, opcoes = {}) {
@@ -51,6 +56,83 @@ async function requisitar(caminho, opcoes = {}) {
     throw new Error(dados.mensagem || "Não foi possível concluir a operação.");
   }
   return dados;
+}
+
+async function selecionarConversa(conversa) {
+  setConversaAtiva(conversa);
+  setMensagensSuporte([]);
+  setMensagemSuporte("");
+  setErro("");
+  try {
+    const dados = await requisitar(`/api/suporte/${conversa.id}/mensagens`);
+    setMensagensSuporte(dados.mensagens);
+  } catch (erroRequisicao) {
+    setErro(erroRequisicao.message);
+  }
+}
+
+async function abrirConversa(evento) {
+  evento.preventDefault();
+  const formulario = evento.currentTarget;
+  await executarAcao(
+    "abrir-conversa-suporte",
+    async () => {
+      const dados = await requisitar("/api/suporte", {
+        method: "POST",
+        body: JSON.stringify({
+          ...novaConversa,
+          entrega_id: novaConversa.entrega_id || null,
+        }),
+      });
+      const conversa = {
+        id: dados.conversa_id,
+        assunto: novaConversa.assunto.trim(),
+        entrega_id: novaConversa.entrega_id || null,
+        status: "aberta",
+      };
+      setNovaConversa({ assunto: "", mensagem: "", entrega_id: "" });
+      formulario.reset();
+      await selecionarConversa(conversa);
+    },
+    "Conversa enviada ao suporte."
+  );
+}
+
+async function enviarMensagemSuporte(evento) {
+  evento.preventDefault();
+  if (!conversaAtiva) {
+    return;
+  }
+  const textoMensagem = mensagemSuporte;
+  await executarAcao(
+    `mensagem-suporte-${conversaAtiva.id}`,
+    async () => {
+      await requisitar(`/api/suporte/${conversaAtiva.id}/mensagens`, {
+        method: "POST",
+        body: JSON.stringify({ mensagem: textoMensagem }),
+      });
+      setMensagemSuporte("");
+      const dados = await requisitar(`/api/suporte/${conversaAtiva.id}/mensagens`);
+      setMensagensSuporte(dados.mensagens);
+    },
+    "Mensagem enviada."
+  );
+}
+
+async function encerrarConversa(conversa) {
+  await executarAcao(
+    `encerrar-suporte-${conversa.id}`,
+    async () => {
+      await requisitar(`/api/suporte/${conversa.id}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: "encerrada" }),
+      });
+      setConversaAtiva((atual) => atual?.id === conversa.id
+        ? { ...atual, status: "encerrada" }
+        : atual);
+    },
+    "Conversa encerrada."
+  );
 }
 
 function obterLocalizacao() {
@@ -153,6 +235,17 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
     descricao: "",
   });
   const [resolucoes, setResolucoes] = useState({});
+  const [secaoAtiva, setSecaoAtiva] = useState("corridas");
+  const [cotacao, setCotacao] = useState(null);
+  const [conversasSuporte, setConversasSuporte] = useState([]);
+  const [conversaAtiva, setConversaAtiva] = useState(null);
+  const [mensagensSuporte, setMensagensSuporte] = useState([]);
+  const [mensagemSuporte, setMensagemSuporte] = useState("");
+  const [novaConversa, setNovaConversa] = useState({
+    assunto: "",
+    mensagem: "",
+    entrega_id: "",
+  });
   const [pushConfigurado, setPushConfigurado] = useState(false);
   const [pushAtivo, setPushAtivo] = useState(false);
   const [pushOcupado, setPushOcupado] = useState(false);
@@ -163,17 +256,20 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
     setErro("");
     try {
       if (usuario.tipo === "admin") {
-        const [dadosEntregas, dadosOcorrencias] = await Promise.all([
+        const [dadosEntregas, dadosOcorrencias, dadosSuporte] = await Promise.all([
           requisitar("/api/entregas"),
           requisitar("/api/entregas/ocorrencias"),
+          requisitar("/api/suporte"),
         ]);
         setEntregas(dadosEntregas.entregas);
         setOcorrencias(dadosOcorrencias.ocorrencias);
+        setConversasSuporte(dadosSuporte.conversas);
       } else {
         const requisicoes = [
           requisitar("/api/entregas"),
           requisitar("/api/entregas/financeiro/resumo"),
           requisitar("/api/entregas/ocorrencias"),
+          requisitar("/api/suporte"),
         ];
         if (entregador) {
           requisicoes.push(
@@ -181,11 +277,19 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
             requisitar("/api/entregadores/ofertas")
           );
         }
-        const [dadosEntregas, dadosFinanceiro, dadosOcorrencias, dadosPerfil, dadosOfertas] =
+        const [
+          dadosEntregas,
+          dadosFinanceiro,
+          dadosOcorrencias,
+          dadosSuporte,
+          dadosPerfil,
+          dadosOfertas,
+        ] =
           await Promise.all(requisicoes);
         setEntregas(dadosEntregas.entregas);
         setFinanceiro(dadosFinanceiro);
         setOcorrencias(dadosOcorrencias.ocorrencias);
+        setConversasSuporte(dadosSuporte.conversas);
         if (entregador) {
           setPerfil(dadosPerfil.entregador);
           setOfertas(dadosOfertas.ofertas);
@@ -221,6 +325,30 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
     const intervalo = window.setInterval(atualizarRelogio, 20000);
     return () => window.clearInterval(intervalo);
   }, [usuario.tipo]);
+
+  useEffect(() => {
+    if (!conversaAtiva || secaoAtiva !== "suporte") {
+      return undefined;
+    }
+    let cancelado = false;
+    async function atualizarMensagens() {
+      try {
+        const dados = await requisitar(`/api/suporte/${conversaAtiva.id}/mensagens`);
+        if (!cancelado) {
+          setMensagensSuporte(dados.mensagens);
+        }
+      } catch (erroRequisicao) {
+        if (!cancelado) {
+          setErro(erroRequisicao.message);
+        }
+      }
+    }
+    const intervalo = window.setInterval(atualizarMensagens, 10000);
+    return () => {
+      cancelado = true;
+      window.clearInterval(intervalo);
+    };
+  }, [conversaAtiva, secaoAtiva]);
 
   useEffect(() => {
     if (!entregador) {
@@ -303,6 +431,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
           setPerfil((atual) => ({ ...atual, ...localizacao }));
         } else {
           setPerfil(dados.estabelecimento);
+          setCotacao(null);
         }
       },
       "Localização atualizada."
@@ -327,41 +456,59 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
   async function criarEntrega(evento) {
     evento.preventDefault();
     const elementoFormulario = evento.currentTarget;
-    const formulario = new FormData(elementoFormulario);
     const corpo = {
-      endereco_coleta: formulario.get("endereco_coleta"),
       paradas: paradas.map((parada) => ({
         cliente_nome: parada.cliente_nome,
         cliente_telefone: parada.cliente_telefone || null,
         endereco: parada.endereco,
       })),
-      valor_total: Number(formulario.get("valor_total")),
     };
+
+    if (!cotacao) {
+      await executarAcao(
+        "calcular-orcamento",
+        async () => {
+          const dados = await requisitar("/api/entregas/orcamento", {
+            method: "POST",
+            body: JSON.stringify(corpo),
+          });
+          setCotacao(dados);
+        },
+        "Orçamento calculado. Confira a divisão e confirme a corrida."
+      );
+      return;
+    }
 
     await executarAcao(
       "criar-entrega",
       async () => {
         const dados = await requisitar("/api/entregas", {
           method: "POST",
-          body: JSON.stringify(corpo),
+          body: JSON.stringify({
+            ...corpo,
+            cotacao_token: cotacao.cotacao_token,
+          }),
         });
         setCodigosConfirmacao(Object.fromEntries(
           dados.entrega.codigos_confirmacao.map((item) => [item.parada_id, item.codigo])
         ));
         elementoFormulario.reset();
         setParadas([{ cliente_nome: "", cliente_telefone: "", endereco: "" }]);
+        setCotacao(null);
       },
       "Entrega criada. Confira o status na lista abaixo."
     );
   }
 
   function atualizarParada(indice, campo, valor) {
+    setCotacao(null);
     setParadas((atuais) => atuais.map((parada, posicao) =>
       posicao === indice ? { ...parada, [campo]: valor } : parada
     ));
   }
 
   function adicionarParada() {
+    setCotacao(null);
     setParadas((atuais) => (
       atuais.length < 5
         ? [...atuais, { cliente_nome: "", cliente_telefone: "", endereco: "" }]
@@ -370,6 +517,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
   }
 
   function removerParada(indice) {
+    setCotacao(null);
     setParadas((atuais) => (
       atuais.length > 1 ? atuais.filter((_, posicao) => posicao !== indice) : atuais
     ));
@@ -629,7 +777,27 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
             {erro && <p className={styles.error} role="alert">{erro}</p>}
           </div>
 
-          <section className={`${styles.panel} ${styles.adminPanel}`}>
+          <nav className={styles.sectionNav} aria-label="Áreas de trabalho">
+            {[
+              ["corridas", "Corridas"],
+              ["suporte", "Suporte"],
+            ].map(([valor, rotulo]) => (
+              <button
+                aria-current={secaoAtiva === valor ? "page" : undefined}
+                className={secaoAtiva === valor ? styles.sectionActive : ""}
+                key={valor}
+                onClick={() => setSecaoAtiva(valor)}
+                type="button"
+              >
+                {rotulo}
+                {valor === "suporte" && conversasSuporte.some((conversa) => conversa.status === "aberta") && (
+                  <span className={styles.sectionCount}>!</span>
+                )}
+              </button>
+            ))}
+          </nav>
+
+          <section className={`${styles.panel} ${styles.adminPanel}`} hidden={secaoAtiva !== "corridas"}>
             <div className={styles.adminToolbar}>
               <label>
                 <span>Período</span>
@@ -749,7 +917,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
             </div>
           </section>
 
-          <section className={styles.panel}>
+          <section className={styles.panel} hidden={secaoAtiva !== "suporte"}>
             <div className={styles.panelTitle}>
               <div>
                 <h2>Problemas reportados</h2>
@@ -812,6 +980,78 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
               <p className={styles.empty}>Nenhum problema foi reportado.</p>
             )}
           </section>
+          <section className={styles.panel} hidden={secaoAtiva !== "suporte"}>
+            <div className={styles.panelTitle}>
+              <div>
+                <h2>Conversas de suporte</h2>
+                <p>Responda os estabelecimentos e entregadores em chamados privados.</p>
+              </div>
+            </div>
+            {conversasSuporte.length ? (
+              <div className={styles.supportLayout}>
+                <div className={styles.supportList}>
+                  {conversasSuporte.map((conversa) => (
+                    <button
+                      aria-pressed={conversaAtiva?.id === conversa.id}
+                      className={conversaAtiva?.id === conversa.id
+                        ? styles.supportConversationActive
+                        : styles.supportConversation}
+                      key={conversa.id}
+                      onClick={() => selecionarConversa(conversa)}
+                      type="button"
+                    >
+                      <strong>{conversa.assunto}</strong>
+                      <span>{conversa.solicitante_nome} · {STATUS_SUPORTE[conversa.status]}</span>
+                      {conversa.entrega_id && <span>Corrida #{conversa.entrega_id}</span>}
+                      <small>{conversa.ultima_mensagem}</small>
+                    </button>
+                  ))}
+                </div>
+                <div className={styles.supportThread}>
+                  {conversaAtiva ? (
+                    <>
+                      <h3>{conversaAtiva.assunto}</h3>
+                      <div className={styles.supportMessages} aria-live="polite">
+                        {mensagensSuporte.map((item) => (
+                          <article className={styles.supportMessage} key={item.id}>
+                            <strong>{item.remetente_nome || "Conta removida"} · {item.remetente_tipo === "admin" ? "Suporte" : "Usuário"}</strong>
+                            <p>{item.mensagem}</p>
+                            <small>{formatarDataHora(item.criada_em)}</small>
+                          </article>
+                        ))}
+                      </div>
+                      {conversaAtiva.status !== "encerrada" && (
+                        <form className={styles.supportReply} onSubmit={enviarMensagemSuporte}>
+                          <textarea
+                            maxLength={2000}
+                            onChange={(evento) => setMensagemSuporte(evento.target.value)}
+                            placeholder="Escreva uma resposta"
+                            required
+                            value={mensagemSuporte}
+                          />
+                          <div className={styles.actions}>
+                            <button className={styles.primaryButton} type="submit">Responder</button>
+                            <button
+                              className={styles.secondaryButton}
+                              disabled={ocupado === `encerrar-suporte-${conversaAtiva.id}`}
+                              onClick={() => encerrarConversa(conversaAtiva)}
+                              type="button"
+                            >
+                              Encerrar conversa
+                            </button>
+                          </div>
+                        </form>
+                      )}
+                    </>
+                  ) : (
+                    <p className={styles.empty}>Selecione uma conversa para responder.</p>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <p className={styles.empty}>Nenhuma conversa de suporte foi aberta.</p>
+            )}
+          </section>
         </>
       ) : (
         <>
@@ -840,7 +1080,29 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
             {mensagem && <p className={styles.message} role="status">{mensagem}</p>}
           </div>
 
-          <section className={styles.panel}>
+          <nav className={styles.sectionNav} aria-label="Áreas de trabalho">
+            {[
+              ["corridas", "Corridas"],
+              ["financeiro", "Financeiro"],
+              ["suporte", "Suporte"],
+              ["perfil", "Perfil e localização"],
+            ].map(([valor, rotulo]) => (
+              <button
+                aria-current={secaoAtiva === valor ? "page" : undefined}
+                className={secaoAtiva === valor ? styles.sectionActive : ""}
+                key={valor}
+                onClick={() => setSecaoAtiva(valor)}
+                type="button"
+              >
+                {rotulo}
+                {valor === "suporte" && conversasSuporte.some((conversa) => conversa.status === "respondida") && (
+                  <span className={styles.sectionCount}>!</span>
+                )}
+              </button>
+            ))}
+          </nav>
+
+          <section className={styles.panel} hidden={secaoAtiva !== "financeiro"}>
             <div className={styles.panelTitle}>
               <div>
                 <h2>Resumo financeiro das corridas concluídas</h2>
@@ -855,9 +1117,19 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
               <>
                 <div className={styles.financeSummary}>
                   <div><span>Corridas concluídas</span><strong>{financeiro.resumo.corridas_concluidas}</strong></div>
-                  <div><span>Previsto ao entregador</span><strong>{formatarMoeda(financeiro.resumo.valor_previsto)}</strong></div>
-                  <div><span>Registrado como pago</span><strong>{formatarMoeda(financeiro.resumo.valor_pago)}</strong></div>
-                  <div><span>Pendente de acerto</span><strong>{formatarMoeda(financeiro.resumo.valor_pendente)}</strong></div>
+                  {!entregador ? (
+                    <>
+                      <div><span>Taxa total</span><strong>{formatarMoeda(financeiro.resumo.valor_total_cobrado)}</strong></div>
+                      <div><span>Repasse previsto aos motoboys</span><strong>{formatarMoeda(financeiro.resumo.valor_previsto)}</strong></div>
+                      <div><span>Parte registrada pelo estabelecimento</span><strong>{formatarMoeda(financeiro.resumo.valor_estabelecimento)}</strong></div>
+                    </>
+                  ) : (
+                    <>
+                      <div><span>Previsto para você</span><strong>{formatarMoeda(financeiro.resumo.valor_previsto)}</strong></div>
+                      <div><span>Registrado como pago</span><strong>{formatarMoeda(financeiro.resumo.valor_pago)}</strong></div>
+                      <div><span>Pendente de acerto</span><strong>{formatarMoeda(financeiro.resumo.valor_pendente)}</strong></div>
+                    </>
+                  )}
                 </div>
                 <p className={styles.formHint}>{financeiro.aviso}</p>
                 {financeiro.registros.length ? (
@@ -868,7 +1140,9 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                           <th>Concluída</th>
                           <th>Entrega</th>
                           {!entregador && <th>Estabelecimento</th>}
-                          <th>Repasse</th>
+                          {!entregador && <th>Taxa total</th>}
+                          <th>{entregador ? "Você recebe" : "Repasse ao motoboy"}</th>
+                          {!entregador && <th>Parte do estabelecimento</th>}
                           <th>Acerto</th>
                         </tr>
                       </thead>
@@ -878,7 +1152,9 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                             <td>{formatarDataHora(registro.concluida_em)}</td>
                             <td>#{registro.id}</td>
                             {!entregador && <td>{registro.nome_fantasia}</td>}
+                            {!entregador && <td>{formatarMoeda(registro.valor_total)}</td>}
                             <td>{formatarMoeda(registro.valor_entregador)}</td>
+                            {!entregador && <td>{formatarMoeda(registro.valor_estabelecimento)}</td>}
                             <td>
                               {registro.pagamento_entregador_status === "pago"
                                 ? `Pago via ${registro.pagamento_entregador_metodo === "pix" ? "Pix" : "dinheiro"}`
@@ -896,7 +1172,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
             )}
           </section>
 
-          <section className={styles.panel}>
+          <section className={styles.panel} hidden={secaoAtiva !== "suporte"}>
             <div className={styles.panelTitle}>
               <div>
                 <h2>Relatar um problema</h2>
@@ -973,7 +1249,127 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
             )}
           </section>
 
-          <section className={styles.panel}>
+          <section className={styles.panel} hidden={secaoAtiva !== "suporte"}>
+            <div className={styles.panelTitle}>
+              <div>
+                <h2>Falar com o suporte</h2>
+                <p>Abra uma conversa privada e acompanhe as respostas da equipe.</p>
+              </div>
+            </div>
+            <form className={styles.supportNewForm} onSubmit={abrirConversa}>
+              <label>
+                Assunto
+                <input
+                  maxLength={120}
+                  onChange={(evento) => setNovaConversa((atual) => ({
+                    ...atual,
+                    assunto: evento.target.value,
+                  }))}
+                  required
+                  value={novaConversa.assunto}
+                />
+              </label>
+              <label>
+                Corrida relacionada (opcional)
+                <select
+                  onChange={(evento) => setNovaConversa((atual) => ({
+                    ...atual,
+                    entrega_id: evento.target.value,
+                  }))}
+                  value={novaConversa.entrega_id}
+                >
+                  <option value="">Sem corrida relacionada</option>
+                  {entregas.map((entrega) => (
+                    <option key={entrega.id} value={entrega.id}>#{entrega.id}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Mensagem
+                <textarea
+                  maxLength={2000}
+                  onChange={(evento) => setNovaConversa((atual) => ({
+                    ...atual,
+                    mensagem: evento.target.value,
+                  }))}
+                  required
+                  value={novaConversa.mensagem}
+                />
+              </label>
+              <button
+                className={styles.primaryButton}
+                disabled={ocupado === "abrir-conversa-suporte"}
+                type="submit"
+              >
+                {ocupado === "abrir-conversa-suporte" ? "Enviando..." : "Abrir conversa"}
+              </button>
+            </form>
+            <div className={styles.supportLayout}>
+              <div className={styles.supportList}>
+                {conversasSuporte.map((conversa) => (
+                  <button
+                    aria-pressed={conversaAtiva?.id === conversa.id}
+                    className={conversaAtiva?.id === conversa.id
+                      ? styles.supportConversationActive
+                      : styles.supportConversation}
+                    key={conversa.id}
+                    onClick={() => selecionarConversa(conversa)}
+                    type="button"
+                  >
+                    <strong>{conversa.assunto}</strong>
+                    <span>
+                      {conversa.entrega_id ? `Corrida #${conversa.entrega_id} · ` : ""}
+                      {STATUS_SUPORTE[conversa.status]}
+                    </span>
+                    <small>{conversa.ultima_mensagem}</small>
+                  </button>
+                ))}
+                {!conversasSuporte.length && (
+                  <p className={styles.empty}>Suas conversas com o suporte aparecerão aqui.</p>
+                )}
+              </div>
+              <div className={styles.supportThread}>
+                {conversaAtiva ? (
+                  <>
+                    <h3>{conversaAtiva.assunto}</h3>
+                    <div className={styles.supportMessages} aria-live="polite">
+                      {mensagensSuporte.map((item) => (
+                        <article className={styles.supportMessage} key={item.id}>
+                          <strong>{item.remetente_nome || "Conta removida"} · {item.remetente_tipo === "admin" ? "Suporte" : "Você"}</strong>
+                          <p>{item.mensagem}</p>
+                          <small>{formatarDataHora(item.criada_em)}</small>
+                        </article>
+                      ))}
+                    </div>
+                    {conversaAtiva.status !== "encerrada" ? (
+                      <form className={styles.supportReply} onSubmit={enviarMensagemSuporte}>
+                        <textarea
+                          maxLength={2000}
+                          onChange={(evento) => setMensagemSuporte(evento.target.value)}
+                          placeholder="Escreva sua mensagem"
+                          required
+                          value={mensagemSuporte}
+                        />
+                        <button
+                          className={styles.primaryButton}
+                          disabled={ocupado === `mensagem-suporte-${conversaAtiva.id}`}
+                          type="submit"
+                        >
+                          Enviar mensagem
+                        </button>
+                      </form>
+                    ) : (
+                      <p className={styles.formHint}>Esta conversa foi encerrada pela administração.</p>
+                    )}
+                  </>
+                ) : (
+                  <p className={styles.empty}>Selecione uma conversa para ver as mensagens.</p>
+                )}
+              </div>
+            </div>
+          </section>
+
+          <section className={styles.panel} hidden={secaoAtiva !== "perfil"}>
             <div className={styles.panelTitle}>
               <div>
                 <h2>{entregador ? "Disponibilidade e localização" : "Local de coleta"}</h2>
@@ -998,7 +1394,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
             </div>
             {localizacaoCompleta && (
               <p className={styles.coordinates}>
-                O GPS ajuda a encontrar entregadores próximos. A navegação da entrega será aberta no Waze; não há rastreamento ao vivo no site.
+                As ofertas são enviadas aos entregadores disponíveis em até 25 km. A navegação abre no Waze; o site não rastreia a localização ao vivo.
               </p>
             )}
             {entregador && (
@@ -1050,11 +1446,11 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
           </section>
 
           {!entregador && (
-            <section className={styles.panel}>
+            <section className={styles.panel} hidden={secaoAtiva !== "corridas"}>
               <div className={styles.panelTitle}>
                 <div>
-                  <h2>Nova entrega</h2>
-                  <p>Informe a coleta e até 5 destinos para esta corrida.</p>
+                  <h2>Nova corrida</h2>
+                  <p>Informe até 5 destinos em São Carlos para calcular a tarifa pelo trajeto.</p>
                 </div>
               </div>
               {!localizacaoCompleta && (
@@ -1063,17 +1459,9 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                 </p>
               )}
               <form className={styles.form} onSubmit={criarEntrega}>
-                <label htmlFor="endereco_coleta">Endereço de coleta</label>
-                <input
-                  autoComplete="street-address"
-                  defaultValue={perfil.endereco}
-                  id="endereco_coleta"
-                  maxLength={255}
-                  name="endereco_coleta"
-                  required
-                />
+                <p><strong>Coleta:</strong> {perfil.endereco}</p>
                 <p className={styles.formHint}>
-                  O GPS usado para encontrar entregadores vem do perfil do estabelecimento. Se a coleta for em outro local, atualize a localização do perfil pelo aparelho.
+                  A tarifa usa a rota pelas ruas da coleta até os destinos. Endereços são consultados no OpenStreetMap/OSRM para obter a rota; nomes e telefones não são enviados ao serviço de mapas.
                 </p>
                 <div className={styles.stopsHeader}>
                   <strong>Endereços de entrega</strong>
@@ -1133,32 +1521,42 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                     Adicionar destino
                   </button>
                 )}
-                <label htmlFor="valor_total">Taxa da corrida (R$)</label>
-                <input
-                  id="valor_total"
-                  max="10000"
-                  min="0.01"
-                  name="valor_total"
-                  required
-                  step="0.01"
-                  type="number"
-                />
                 <p className={styles.formHint}>
-                  Este é o valor do serviço de entrega, separado do preço dos produtos. No piloto, 100% da taxa é paga diretamente ao motoboy por Pix ou dinheiro; a plataforma não retém comissão nem processa pagamentos. O sistema apenas registra o acerto.
+                  Tabela-piloto de São Carlos: até 1 km R$ 5,50; de 1 a 2 km R$ 5,80; depois +R$ 1,00 por km iniciado. Cada parada após a primeira soma R$ 4,50. Até 25 km.
                 </p>
+                {cotacao && (
+                  <div className={styles.quoteSummary} role="status">
+                    <strong>Orçamento válido por {cotacao.validade_minutos} minutos</strong>
+                    <span>Trajeto: {formatarDistancia(cotacao.distancia_km)} · {cotacao.quantidade_paradas} parada(s)</span>
+                    <span>Taxa total: {formatarMoeda(cotacao.valor_total)}</span>
+                    <span>80% para o motoboy: {formatarMoeda(cotacao.valor_entregador)}</span>
+                    <span>20% ficam com o estabelecimento: {formatarMoeda(cotacao.valor_estabelecimento)}</span>
+                    <small>Pagamento direto entre estabelecimento e entregador; a plataforma não recebe nem movimenta valores.</small>
+                  </div>
+                )}
                 <button
                   className={styles.primaryButton}
-                  disabled={ocupado === "criar-entrega" || !localizacaoCompleta}
+                  disabled={
+                    ocupado === "criar-entrega" ||
+                    ocupado === "calcular-orcamento" ||
+                    !localizacaoCompleta
+                  }
                   type="submit"
                 >
-                  {ocupado === "criar-entrega" ? "Criando entrega..." : "Criar entrega"}
+                  {ocupado === "calcular-orcamento"
+                    ? "Calculando tarifa..."
+                    : ocupado === "criar-entrega"
+                      ? "Criando corrida..."
+                      : cotacao
+                        ? "Confirmar e chamar entregadores"
+                        : "Calcular valor"}
                 </button>
               </form>
             </section>
           )}
 
           {entregador && (
-            <section className={styles.panel}>
+            <section className={styles.panel} hidden={secaoAtiva !== "corridas"}>
               <div className={styles.panelTitle}>
                 <div>
                   <h2>Ofertas recebidas</h2>
@@ -1190,8 +1588,11 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                       >
                         Buscar coleta no Waze
                       </a>
+                      {oferta.distancia_coleta_km !== null && oferta.distancia_coleta_km !== undefined && (
+                        <p><strong>Você está a aproximadamente:</strong> {formatarDistancia(oferta.distancia_coleta_km)} da coleta (linha reta).</p>
+                      )}
                       {oferta.distancia_km !== null && oferta.distancia_km !== undefined && (
-                        <p><strong>Distância:</strong> {formatarDistancia(oferta.distancia_km)}</p>
+                        <p><strong>Trajeto da corrida:</strong> {formatarDistancia(oferta.distancia_km)}</p>
                       )}
                       <div className={styles.actions}>
                         <button
@@ -1220,7 +1621,7 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
             </section>
           )}
 
-          <section className={styles.panel}>
+          <section className={styles.panel} hidden={secaoAtiva !== "corridas"}>
             <div className={styles.panelTitle}>
               <div>
                 <h2>{entregador ? "Minhas entregas" : "Entregas recentes"}</h2>
@@ -1307,12 +1708,12 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                       ))}
                     </ol>
                     {entrega.distancia_km !== null && entrega.distancia_km !== undefined && (
-                      <p><strong>Distância:</strong> {formatarDistancia(entrega.distancia_km)}</p>
+                      <p><strong>Trajeto da corrida:</strong> {formatarDistancia(entrega.distancia_km)}</p>
                     )}
                     <p>
-                      <strong>{entregador ? "Você recebe" : "Valor total"}:</strong>{" "}
-                      {formatarMoeda(entregador ? entrega.valor_entregador : entrega.valor_total)}
+                      <strong>Taxa total:</strong> {formatarMoeda(entrega.valor_total)}
                     </p>
+                    <p><strong>Repasse ao motoboy:</strong> {formatarMoeda(entrega.valor_entregador)} · <strong>Parte do estabelecimento:</strong> {formatarMoeda(entrega.valor_estabelecimento ?? (entrega.valor_total - entrega.valor_entregador))}</p>
                     {entrega.historico?.length > 0 && (
                       <details className={styles.timeline}>
                         <summary>Acompanhar etapas da corrida</summary>

@@ -2,23 +2,21 @@ const express = require("express");
 const conexao = require("../database");
 const authMiddleware = require("../middlewares/authMiddleware");
 const autorizarTipo = require("../middlewares/autorizarTipo");
-const { lerCoordenada } = require("../utils/localizacao");
 const { normalizarParadas } = require("../utils/paradas");
 const { validarOcorrencia, validarResolucao } = require("../utils/ocorrencias");
+const { calcularRotaEntrega, ErroRota } = require("../services/rotas");
+const { criarTokenCotacao, validarTokenCotacao } = require("../services/cotacaoEntrega");
 const {
   gerarCodigoEntrega,
   hashCodigoEntrega,
   codigoEntregaValido,
 } = require("../utils/codigoEntrega");
-const {
-  calcularPrecoInformado,
-  validarValorInformado,
-} = require("../services/precos");
-const { notificarEntregador } = require("../services/notificacoesPush");
+const { calcularPreco } = require("../services/precos");
 const {
   comTransacao,
-  criarProximaOferta,
+  criarOfertas,
   garantirProximaOferta,
+  notificarOfertas,
 } = require("../services/ofertasEntrega");
 
 const router = express.Router();
@@ -34,21 +32,6 @@ function texto(valor, limite, obrigatorio = false) {
     return null;
   }
   return normalizado || null;
-}
-
-function localizarCoordenadasOpcionais(corpo) {
-  const latitude = lerCoordenada(corpo.latitude, -90, 90);
-  const longitude = lerCoordenada(corpo.longitude, -180, 180);
-  if (latitude.erro || longitude.erro) {
-    return { erro: "Latitude ou longitude inválida." };
-  }
-  if (latitude.vazia !== longitude.vazia) {
-    return { erro: "Informe latitude e longitude juntas." };
-  }
-  return {
-    latitude: latitude.vazia ? null : latitude.valor,
-    longitude: longitude.vazia ? null : longitude.valor,
-  };
 }
 
 async function anexarParadas(entregas) {
@@ -109,17 +92,6 @@ async function registrarHistorico(transacao, entregaId, usuarioId, evento, descr
   );
 }
 
-async function notificarNovaOferta(oferta, entregaId) {
-  if (!oferta || !oferta.entregador_id) {
-    return;
-  }
-  try {
-    await notificarEntregador(oferta.entregador_id, entregaId);
-  } catch (erro) {
-    console.error("Erro ao notificar entregador sobre nova oferta:", erro);
-  }
-}
-
 async function obterEntregadorId(usuarioId) {
   const [entregadores] = await conexao.query(
     "SELECT id FROM entregadores WHERE usuario_id = ?",
@@ -127,6 +99,75 @@ async function obterEntregadorId(usuarioId) {
   );
   return entregadores.length ? entregadores[0].id : null;
 }
+
+router.post("/orcamento", ...acesso, async (req, res) => {
+  if (req.usuario.tipo !== "estabelecimento") {
+    return res.status(403).json({
+      mensagem: "Somente estabelecimentos podem calcular o valor da corrida.",
+    });
+  }
+  const destinos = normalizarParadas(req.body && req.body.paradas);
+  if (destinos.erro) {
+    return res.status(400).json({ mensagem: destinos.erro });
+  }
+
+  try {
+    const [estabelecimentos] = await conexao.query(
+      `SELECT id, latitude, longitude
+       FROM estabelecimentos WHERE usuario_id = ?`,
+      [Number(req.usuario.id)]
+    );
+    if (!estabelecimentos.length) {
+      return res.status(409).json({
+        mensagem: "Cadastre o perfil do estabelecimento antes de calcular a corrida.",
+      });
+    }
+    const estabelecimento = estabelecimentos[0];
+    if (estabelecimento.latitude === null || estabelecimento.longitude === null) {
+      return res.status(409).json({
+        mensagem: "Cadastre a localização do estabelecimento antes de calcular a corrida.",
+      });
+    }
+    const coleta = {
+      latitude: Number(estabelecimento.latitude),
+      longitude: Number(estabelecimento.longitude),
+    };
+    const rota = await calcularRotaEntrega(
+      coleta,
+      destinos.paradas.map((parada) => parada.endereco)
+    );
+    const preco = calcularPreco(rota.distanciaKm, destinos.paradas.length);
+    if (!preco) {
+      return res.status(400).json({
+        mensagem: "A tarifa está definida somente para trajetos de até 25 km em São Carlos.",
+      });
+    }
+    const token = criarTokenCotacao({
+      usuarioId: req.usuario.id,
+      estabelecimentoId: estabelecimento.id,
+      coleta,
+      paradas: destinos.paradas,
+      destinos: rota.destinos,
+      distanciaKm: rota.distanciaKm,
+      preco,
+    });
+    return res.json({
+      cotacao_token: token,
+      distancia_km: rota.distanciaKm,
+      quantidade_paradas: destinos.paradas.length,
+      ...preco,
+      validade_minutos: 10,
+    });
+  } catch (erro) {
+    if (erro instanceof ErroRota) {
+      return res.status(erro.status).json({ mensagem: erro.message });
+    }
+    console.error("Erro ao calcular orçamento da entrega:", erro);
+    return res.status(500).json({
+      mensagem: "Erro interno ao calcular o orçamento da entrega.",
+    });
+  }
+});
 
 router.post("/", ...acesso, async (req, res) => {
   if (req.usuario.tipo !== "estabelecimento") {
@@ -145,27 +186,16 @@ router.post("/", ...acesso, async (req, res) => {
         endereco: corpo.endereco_entrega,
       }]
   );
-  const enderecoColeta =
-    corpo.endereco_coleta === undefined
-      ? undefined
-      : texto(corpo.endereco_coleta, 255, true);
-  const destino = localizarCoordenadasOpcionais({
-    latitude: corpo.entrega_latitude,
-    longitude: corpo.entrega_longitude,
-  });
-  const valorTotal = validarValorInformado(corpo.valor_total);
+  const cotacaoToken = texto(corpo.cotacao_token, 4096, true);
 
-  if (destinos.erro || (corpo.endereco_coleta !== undefined && !enderecoColeta)) {
+  if (destinos.erro) {
     return res.status(400).json({
-      mensagem: destinos.erro || "Informe um endereço de coleta válido.",
+      mensagem: destinos.erro,
     });
   }
-  if (destino.erro) {
-    return res.status(400).json({ mensagem: destino.erro });
-  }
-  if (valorTotal === null) {
+  if (!cotacaoToken) {
     return res.status(400).json({
-      mensagem: "Informe um valor total válido entre R$ 0,01 e R$ 10.000,00.",
+      mensagem: "Calcule o orçamento antes de criar a corrida.",
     });
   }
 
@@ -182,7 +212,7 @@ router.post("/", ...acesso, async (req, res) => {
     }
 
     const estabelecimento = estabelecimentos[0];
-    const enderecoColetaFinal = enderecoColeta || estabelecimento.endereco;
+    const enderecoColetaFinal = estabelecimento.endereco;
     if (
       estabelecimento.latitude === null ||
       estabelecimento.longitude === null
@@ -192,7 +222,22 @@ router.post("/", ...acesso, async (req, res) => {
       });
     }
 
-    const preco = calcularPrecoInformado(valorTotal);
+    const coleta = {
+      latitude: Number(estabelecimento.latitude),
+      longitude: Number(estabelecimento.longitude),
+    };
+    const validacaoCotacao = validarTokenCotacao(cotacaoToken, {
+      usuarioId: req.usuario.id,
+      estabelecimentoId: estabelecimento.id,
+      coleta,
+      paradas: destinos.paradas,
+    });
+    if (validacaoCotacao.erro) {
+      return res.status(400).json({ mensagem: validacaoCotacao.erro });
+    }
+    const cotacao = validacaoCotacao.cotacao;
+    const preco = cotacao.preco;
+    const destino = cotacao.destinos[0];
     const primeiraParada = destinos.paradas[0];
 
     const resultado = await comTransacao(async (transacao) => {
@@ -213,7 +258,7 @@ router.post("/", ...acesso, async (req, res) => {
           primeiraParada.endereco,
           destino.latitude,
           destino.longitude,
-          null,
+          cotacao.distanciaKm,
           preco.valor_total,
           preco.valor_entregador,
         ]
@@ -243,7 +288,7 @@ router.post("/", ...acesso, async (req, res) => {
         });
       }
 
-      const oferta = await criarProximaOferta(transacao, {
+      const ofertas = await criarOfertas(transacao, {
         id: insercao.insertId,
         status: "procurando_entregador",
         entregador_id: null,
@@ -257,14 +302,14 @@ router.post("/", ...acesso, async (req, res) => {
         "corrida_criada",
         "Corrida criada pelo estabelecimento."
       );
-      return { id: insercao.insertId, oferta, codigosConfirmacao };
+      return { id: insercao.insertId, ofertas, codigosConfirmacao };
     });
 
-    await notificarNovaOferta(resultado.oferta, resultado.id);
+    await notificarOfertas(resultado.ofertas, resultado.id);
     return res.status(201).json({
-      mensagem: resultado.oferta
-        ? "Entrega criada e enviada ao entregador disponível mais próximo."
-        : "Entrega criada. Não há entregadores disponíveis no raio de busca.",
+      mensagem: resultado.ofertas.length
+        ? `Entrega criada e enviada a ${resultado.ofertas.length} entregador(es) disponível(is).`
+        : "Entrega criada. Não há entregadores disponíveis na região neste momento.",
       entrega: {
         id: resultado.id,
         estabelecimento_id: estabelecimento.id,
@@ -276,7 +321,7 @@ router.post("/", ...acesso, async (req, res) => {
         endereco_entrega: primeiraParada.endereco,
         entrega_latitude: destino.latitude,
         entrega_longitude: destino.longitude,
-        distancia_km: null,
+        distancia_km: cotacao.distanciaKm,
         paradas: destinos.paradas.map((parada, indice) => ({
           ...parada,
           ordem: indice + 1,
@@ -284,7 +329,8 @@ router.post("/", ...acesso, async (req, res) => {
         })),
         ...preco,
         status: "procurando_entregador",
-        oferta_enviada: Boolean(resultado.oferta),
+        oferta_enviada: resultado.ofertas.length > 0,
+        ofertas_enviadas: resultado.ofertas.length,
         codigos_confirmacao: resultado.codigosConfirmacao,
       },
     });
@@ -372,7 +418,10 @@ router.get("/financeiro/resumo", ...acesso, async (req, res) => {
 
     const [totais] = await conexao.query(
       `SELECT COUNT(*) AS corridas_concluidas,
+              COALESCE(SUM(d.valor_total), 0) AS valor_total_cobrado,
               COALESCE(SUM(d.valor_entregador), 0) AS valor_previsto,
+              COALESCE(SUM(d.valor_total - d.valor_entregador), 0)
+                AS valor_estabelecimento,
               COALESCE(SUM(
                 CASE WHEN d.pagamento_entregador_status = 'pago'
                 THEN d.valor_entregador ELSE 0 END
@@ -386,7 +435,9 @@ router.get("/financeiro/resumo", ...acesso, async (req, res) => {
       valores
     );
     const [registros] = await conexao.query(
-      `SELECT d.id, d.valor_entregador, d.pagamento_entregador_status,
+      `SELECT d.id, d.valor_total, d.valor_entregador,
+              (d.valor_total - d.valor_entregador) AS valor_estabelecimento,
+              d.pagamento_entregador_status,
               d.pagamento_entregador_metodo, d.pagamento_entregador_pago_em,
               d.concluida_em, e.nome_fantasia
        FROM entregas d
@@ -594,7 +645,7 @@ router.get("/:id", ...acesso, async (req, res) => {
     return res.json({
       entrega: {
         ...entregaComParadas,
-        valor_plataforma: Number(
+        valor_estabelecimento: Number(
           (Number(entrega.valor_total) - Number(entrega.valor_entregador)).toFixed(2)
         ),
       },
@@ -641,8 +692,8 @@ router.post("/:id/buscar-entregador", ...acesso, async (req, res) => {
       if (entrega.status !== "procurando_entregador" || entrega.entregador_id) {
         return { erro: "indisponivel" };
       }
-      const oferta = await garantirProximaOferta(transacao, entregaId);
-      return { oferta };
+      const ofertas = await garantirProximaOferta(transacao, entregaId);
+      return { ofertas };
     });
 
     if (resultado.erro === "nao_encontrada") {
@@ -656,12 +707,12 @@ router.post("/:id/buscar-entregador", ...acesso, async (req, res) => {
         mensagem: "A entrega não está aguardando um entregador.",
       });
     }
-    await notificarNovaOferta(resultado.oferta, entregaId);
+    await notificarOfertas(resultado.ofertas, entregaId);
     return res.json({
-      mensagem: resultado.oferta
-        ? "Oferta enviada ao entregador disponível mais próximo."
-        : "Nenhum entregador disponível no raio de busca.",
-      oferta_enviada: Boolean(resultado.oferta),
+      mensagem: resultado.ofertas.length
+        ? `Oferta enviada a ${resultado.ofertas.length} entregador(es) disponível(is).`
+        : "Nenhuma nova oferta foi enviada; confira se ainda há ofertas válidas ou entregadores disponíveis.",
+      ofertas_enviadas: resultado.ofertas.length,
     });
   } catch (erro) {
     console.error("Erro ao buscar entregador:", erro);

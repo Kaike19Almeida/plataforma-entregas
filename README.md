@@ -8,21 +8,43 @@ O projeto contém a API Express na pasta `backend` e o site Next.js na pasta
 
 ## Entregas por endereço e navegação
 
-O estabelecimento informa o endereço da coleta, até cinco destinos (cada um com
-nome, endereço completo e telefone opcional) e um valor total manual para a
-corrida. O entregador aceita a oferta, confirma a coleta e conclui os destinos
-em sequência. O Waze abre uma busca por endereço em cada etapa; sem
-geocodificação, o motorista precisa confirmar o resultado encontrado no Waze.
-O site não acompanha o trajeto ao vivo nem calcula distância por endereço.
+O estabelecimento informa até cinco destinos (cada um com nome, endereço
+completo e telefone opcional). A coleta usa o endereço e a localização do perfil
+do estabelecimento. O entregador aceita a oferta, confirma a coleta e conclui
+os destinos em sequência. O Waze abre uma busca por endereço em cada etapa; o
+motorista deve confirmar o resultado encontrado no Waze.
 
-O valor informado pelo estabelecimento é a taxa do serviço de entrega,
-separada do preço dos produtos vendidos. No piloto, 100% da taxa vai ao
-entregador (`DELIVERY_COURIER_SHARE=1`); a plataforma não retém comissão nem
-processa pagamentos. O estabelecimento paga diretamente por Pix ou dinheiro e
-registra o acerto no sistema. O registro é declaratório e não comprova a
-movimentação bancária. Uma comissão só deve ser ativada depois de definir e
-comunicar o modelo de cobrança; nesse caso, ajuste `DELIVERY_COURIER_SHARE` e
-crie também um fluxo separado para registrar/cobrar a parte da plataforma.
+### Piloto de preço e ofertas em São Carlos
+
+A tarifa é calculada pela distância de carro da rota da coleta até os destinos,
+na ordem informada. A tabela-piloto usa R$ 5,50 até 1 km; R$ 5,80 acima de 1 km
+até 2 km; e soma R$ 1,00 por quilômetro iniciado depois de 2 km, até 25 km.
+Cada parada depois da primeira adiciona R$ 4,50. Corridas acima de 25 km ou
+endereços que não sejam identificados em São Carlos, SP não podem ser criados.
+
+O estabelecimento recebe o orçamento antes de confirmar a corrida. Da taxa
+total, 80% são destinados ao entregador e 20% ficam com o estabelecimento; a
+plataforma não recebe comissão. O estabelecimento paga diretamente ao entregador
+por Pix ou dinheiro e registra o acerto. O registro é declaratório e não
+comprova a movimentação bancária. Registros antigos não são recalculados; a nova
+divisão vale para corridas criadas com esta versão.
+
+As ofertas são enviadas ao mesmo tempo para entregadores disponíveis a até 25 km
+da coleta; o primeiro aceite confirmado fica com a corrida e invalida as outras
+ofertas. O motoboy vê a distância aproximada até a coleta em linha reta e a
+distância de rota da corrida. Cada oferta expira em dois minutos; o
+estabelecimento pode solicitar uma nova busca.
+
+O cálculo de rota do piloto usa Nominatim e OSRM públicos, sem garantia de
+disponibilidade ou prazo. Os endereços de coleta e destino são enviados a esses
+serviços; nomes e telefones não são enviados. Antes de operar em escala, troque
+por um serviço de rotas com disponibilidade apropriada, reveja a política de
+privacidade e informe claramente o compartilhamento de endereços.
+
+O painel separa Corridas, Financeiro, Suporte e Perfil. O suporte permite
+conversas privadas em formato de chamado, atualizadas periodicamente; não é chat
+em tempo real. O pagamento continua direto entre as partes: não há carteira,
+saldo custodiado, saque nem transferência processada pela plataforma.
 
 Não há conta de cliente nesta versão. O telefone do cliente é opcional e,
 quando informado, fica acessível ao estabelecimento e ao entregador atribuído
@@ -61,6 +83,10 @@ Para acompanhar etapas e registrar problemas, execute uma única vez
 antes de publicar esta versão. O histórico começa na publicação; não é possível
 reconstruir horários antigos que não foram registrados.
 
+Para habilitar as conversas de suporte, execute uma única vez
+`backend/sql/migration_suporte.sql` depois das demais migrações e antes de
+publicar esta versão.
+
 ### Fluxo de operação e teste
 
 1. Use contas e dados fictícios; o estabelecimento cria a corrida e compartilha
@@ -68,7 +94,8 @@ reconstruir horários antigos que não foram registrados.
 2. O entregador aceita a corrida, usa os contatos exibidos após a atribuição,
    confirma a coleta e solicita o PIN ao cliente em cada destino.
 3. Após a última confirmação por PIN, o estabelecimento faz o Pix ou paga em
-   dinheiro diretamente ao entregador e então registra o acerto na plataforma.
+   dinheiro diretamente ao entregador (80% da taxa) e registra o acerto. Os
+   20% restantes da taxa ficam com o estabelecimento.
    O registro é declaratório, não valida uma transação bancária.
 4. Se houver problema, estabelecimento ou entregador seleciona a corrida,
    escolhe uma categoria e envia um relato. A administração pode marcar o caso
@@ -111,7 +138,9 @@ uma entrega; não há agrupamento nem campo de quantidade nesta versão.
 
 ## Variáveis para publicação
 
-- API (`backend`): `PORT`, `JWT_SECRET`, `CORS_ORIGINS` e as variáveis de banco.
+- API (`backend`): `PORT`, `JWT_SECRET`, `CORS_ORIGINS`,
+  `DELIVERY_OFFER_RADIUS_KM` e `DELIVERY_OFFER_TIMEOUT_MINUTES`, além das
+  variáveis de banco.
   A API aceita `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` e `DB_NAME`; também
   reconhece `MYSQLHOST`, `MYSQLPORT`, `MYSQLUSER`, `MYSQLPASSWORD` e
   `MYSQLDATABASE`. Para provedores que exigem TLS, configure `DB_SSL=true`.
@@ -134,9 +163,10 @@ TLS é ativada com `DB_SSL=true`.
    não copia contas ou pedidos do banco local.
 2. No Render, conecte o repositório privado e crie o serviço pela Blueprint
    `render.yaml`. Preencha `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` e
-   `DB_NAME` com os dados do banco de teste. Confira também
-   `DELIVERY_COURIER_SHARE=1` para o piloto sem comissão. Serviços Render
-   existentes devem conferir/ajustar essa variável em **Environment**. Deixe
+   `DB_NAME` com os dados do banco de teste. O serviço envia ofertas a
+   entregadores disponíveis em até 25 km e as ofertas expiram em dois minutos.
+   Serviços Render existentes devem remover `DELIVERY_COURIER_SHARE` em
+   **Environment**; a divisão é 80/20 no código e não usa essa variável. Deixe
    `JWT_SECRET` ser gerado pelo Render. Não coloque senhas no GitHub.
 3. No Vercel, importe o mesmo repositório privado e defina a pasta raiz como
    `frontend`. Configure `NEXT_PUBLIC_API_URL` com a URL HTTPS pública da API

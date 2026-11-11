@@ -12,8 +12,10 @@ services:
         value: production
       - key: DB_SSL
         value: "true"
-      - key: DELIVERY_COURIER_SHARE
-        value: "1"
+      - key: DELIVERY_OFFER_RADIUS_KM
+        value: "25"
+      - key: DELIVERY_OFFER_TIMEOUT_MINUTES
+        value: "2"
       - key: JWT_SECRET
         generateValue: true
       - key: DB_HOST

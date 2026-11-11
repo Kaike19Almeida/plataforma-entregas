@@ -3,24 +3,22 @@ const { notificarEntregador } = require("./notificacoesPush");
 
 function configuracaoPositiva(nome, padrao, maximo) {
   const valor = process.env[nome] === undefined ? padrao : Number(process.env[nome]);
-
   if (!Number.isFinite(valor) || valor <= 0 || valor > maximo) {
     throw new Error(`A variável ${nome} possui um valor inválido.`);
   }
-
   return valor;
 }
 
-const RAIO_OFERTAS_KM = configuracaoPositiva("DELIVERY_OFFER_RADIUS_KM", 10, 500);
+const RAIO_OFERTAS_KM = configuracaoPositiva("DELIVERY_OFFER_RADIUS_KM", 25, 500);
 const PRAZO_OFERTA_MINUTOS = configuracaoPositiva(
   "DELIVERY_OFFER_TIMEOUT_MINUTES",
   2,
   1440
 );
 
-async function criarProximaOferta(conexao, entrega) {
+async function criarOfertas(conexao, entrega) {
   if (entrega.status !== "procurando_entregador" || entrega.entregador_id) {
-    return null;
+    return [];
   }
 
   await conexao.query(
@@ -29,17 +27,14 @@ async function criarProximaOferta(conexao, entrega) {
      WHERE entrega_id = ? AND status = 'enviada' AND expira_em <= NOW()`,
     [entrega.id]
   );
-
   const [ofertasAtivas] = await conexao.query(
     `SELECT id, entregador_id, expira_em
      FROM ofertas_entrega
-     WHERE entrega_id = ? AND status = 'enviada' AND expira_em > NOW()
-     LIMIT 1`,
+     WHERE entrega_id = ? AND status = 'enviada' AND expira_em > NOW()`,
     [entrega.id]
   );
-
   if (ofertasAtivas.length) {
-    return ofertasAtivas[0];
+    return [];
   }
 
   const margemLatitude = RAIO_OFERTAS_KM / 110.574;
@@ -56,7 +51,6 @@ async function criarProximaOferta(conexao, entrega) {
     margemLongitude >= 180
       ? 180
       : Math.min(180, Number(entrega.coleta_longitude) + margemLongitude);
-
   const [entregadores] = await conexao.query(
     `SELECT e.id, e.latitude, e.longitude
      FROM entregadores e
@@ -66,22 +60,11 @@ async function criarProximaOferta(conexao, entrega) {
        AND e.latitude IS NOT NULL
        AND e.longitude IS NOT NULL
        AND e.latitude BETWEEN ? AND ?
-       AND e.longitude BETWEEN ? AND ?
-       AND NOT EXISTS (
-         SELECT 1
-         FROM ofertas_entrega o
-         WHERE o.entrega_id = ? AND o.entregador_id = e.id
-       )`,
-    [
-      menorLatitude,
-      maiorLatitude,
-      menorLongitude,
-      maiorLongitude,
-      entrega.id,
-    ]
+       AND e.longitude BETWEEN ? AND ?`,
+    [menorLatitude, maiorLatitude, menorLongitude, maiorLongitude]
   );
 
-  const maisProximo = entregadores
+  const elegiveis = entregadores
     .map((entregador) => ({
       ...entregador,
       distancia: distanciaEmKm(
@@ -92,27 +75,35 @@ async function criarProximaOferta(conexao, entrega) {
       ),
     }))
     .filter((entregador) => entregador.distancia <= RAIO_OFERTAS_KM)
-    .sort(
-      (a, b) => a.distancia - b.distancia || a.id - b.id
-    )[0];
+    .sort((a, b) => a.distancia - b.distancia || a.id - b.id);
 
-  if (!maisProximo) {
-    return null;
+  if (!elegiveis.length) {
+    return [];
   }
 
   const expiraEm = new Date(Date.now() + PRAZO_OFERTA_MINUTOS * 60 * 1000);
-  const [resultado] = await conexao.query(
-    `INSERT INTO ofertas_entrega
-      (entrega_id, entregador_id, status, enviada_em, expira_em)
-     VALUES (?, ?, 'enviada', NOW(), ?)`,
-    [entrega.id, maisProximo.id, expiraEm]
-  );
-
-  return {
-    id: resultado.insertId,
-    entregador_id: maisProximo.id,
-    expira_em: expiraEm,
-  };
+  const ofertas = [];
+  for (const entregador of elegiveis) {
+    await conexao.query(
+      `INSERT INTO ofertas_entrega
+        (entrega_id, entregador_id, status, enviada_em, expira_em)
+       VALUES (?, ?, 'enviada', NOW(), ?)
+       ON DUPLICATE KEY UPDATE
+         status = 'enviada', enviada_em = NOW(), expira_em = VALUES(expira_em)`,
+      [entrega.id, entregador.id, expiraEm]
+    );
+    const [resultado] = await conexao.query(
+      `SELECT id FROM ofertas_entrega
+       WHERE entrega_id = ? AND entregador_id = ?`,
+      [entrega.id, entregador.id]
+    );
+    ofertas.push({
+      id: resultado[0].id,
+      entregador_id: entregador.id,
+      expira_em: expiraEm,
+    });
+  }
+  return ofertas;
 }
 
 async function garantirProximaOferta(conexao, entregaId) {
@@ -121,18 +112,15 @@ async function garantirProximaOferta(conexao, entregaId) {
      FROM entregas WHERE id = ? FOR UPDATE`,
     [entregaId]
   );
-
   if (!entregas.length) {
-    return null;
+    return [];
   }
-
-  return criarProximaOferta(conexao, entregas[0]);
+  return criarOfertas(conexao, entregas[0]);
 }
 
 async function comTransacao(callback) {
   const conexao = require("../database");
   const transacao = await conexao.getConnection();
-
   try {
     await transacao.beginTransaction();
     const resultado = await callback(transacao);
@@ -148,30 +136,29 @@ async function comTransacao(callback) {
 
 async function processarOfertasExpiradasDoEntregador(entregadorId) {
   const conexao = require("../database");
-  const [expiradas] = await conexao.query(
-    `SELECT DISTINCT entrega_id
-     FROM ofertas_entrega
+  await conexao.query(
+    `UPDATE ofertas_entrega
+     SET status = 'expirada'
      WHERE entregador_id = ? AND status = 'enviada' AND expira_em <= NOW()`,
     [entregadorId]
   );
+}
 
-  for (const oferta of expiradas) {
-    const proximaOferta = await comTransacao((transacao) =>
-      garantirProximaOferta(transacao, oferta.entrega_id)
-    );
-    if (proximaOferta) {
-      try {
-        await notificarEntregador(proximaOferta.entregador_id, oferta.entrega_id);
-      } catch (erro) {
-        console.error("Erro ao notificar sobre oferta após expiração:", erro);
-      }
+async function notificarOfertas(ofertas, entregaId) {
+  const resultados = await Promise.allSettled(
+    ofertas.map((oferta) => notificarEntregador(oferta.entregador_id, entregaId))
+  );
+  for (const resultado of resultados) {
+    if (resultado.status === "rejected") {
+      console.error("Erro ao notificar entregador sobre nova oferta:", resultado.reason);
     }
   }
 }
 
 module.exports = {
-  criarProximaOferta,
+  criarOfertas,
   garantirProximaOferta,
   comTransacao,
   processarOfertasExpiradasDoEntregador,
+  notificarOfertas,
 };

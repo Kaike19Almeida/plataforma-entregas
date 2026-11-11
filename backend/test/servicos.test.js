@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { distanciaEmKm, lerCoordenada } = require("../src/utils/localizacao");
 const { normalizarParadas } = require("../src/utils/paradas");
+const { validarConversa, validarMensagem } = require("../src/utils/suporte");
 const {
   validarOcorrencia,
   validarResolucao,
@@ -12,11 +13,8 @@ const {
   codigoEntregaValido,
 } = require("../src/utils/codigoEntrega");
 const { validarEndpointPush } = require("../src/services/notificacoesPush");
-const {
-  calcularPreco,
-  calcularPrecoInformado,
-  validarValorInformado,
-} = require("../src/services/precos");
+const { calcularPreco, tarifaPorDistancia } = require("../src/services/precos");
+const { criarTokenCotacao, validarTokenCotacao } = require("../src/services/cotacaoEntrega");
 
 test("calcula distância geográfica entre dois pontos", () => {
   const distancia = distanciaEmKm(-23.5505, -46.6333, -22.9068, -43.1729);
@@ -30,37 +28,67 @@ test("valida coordenadas e seus limites", () => {
   assert.deepEqual(lerCoordenada("inválida", -90, 90), { erro: true });
 });
 
-test("calcula tarifa base, distância e repasse do entregador", () => {
-  assert.deepEqual(calcularPreco(0), {
-    valor_total: 5,
-    valor_entregador: 5,
-    valor_plataforma: 0,
+test("calcula tarifa de São Carlos, paradas adicionais e divisão 80/20", () => {
+  assert.equal(tarifaPorDistancia(0), 5.5);
+  assert.equal(tarifaPorDistancia(1), 5.5);
+  assert.equal(tarifaPorDistancia(1.01), 5.8);
+  assert.equal(tarifaPorDistancia(2), 5.8);
+  assert.equal(tarifaPorDistancia(2.01), 6.8);
+  assert.equal(tarifaPorDistancia(25), 28.8);
+  assert.equal(tarifaPorDistancia(25.01), null);
+
+  assert.deepEqual(calcularPreco(1, 1), {
+    valor_total: 5.5,
+    valor_entregador: 4.4,
+    valor_estabelecimento: 1.1,
   });
-  assert.deepEqual(calcularPreco(10), {
-    valor_total: 25,
-    valor_entregador: 25,
-    valor_plataforma: 0,
+  assert.deepEqual(calcularPreco(2.5, 3), {
+    valor_total: 15.8,
+    valor_entregador: 12.64,
+    valor_estabelecimento: 3.16,
   });
+  assert.deepEqual(calcularPreco(25, 5), {
+    valor_total: 46.8,
+    valor_entregador: 37.44,
+    valor_estabelecimento: 9.36,
+  });
+  assert.equal(calcularPreco(1, 0), null);
+  assert.equal(calcularPreco(26, 1), null);
 });
 
-test("repassa integralmente ao entregador a taxa informada manualmente no MVP", () => {
-  assert.deepEqual(calcularPrecoInformado(20), {
-    valor_total: 20,
-    valor_entregador: 20,
-    valor_plataforma: 0,
-  });
-  assert.deepEqual(calcularPrecoInformado(10.99), {
-    valor_total: 10.99,
-    valor_entregador: 10.99,
-    valor_plataforma: 0,
-  });
-});
-
-test("valida e arredonda o valor manual da entrega", () => {
-  assert.equal(validarValorInformado("12.345"), 12.35);
-  assert.equal(validarValorInformado(0.001), null);
-  assert.equal(validarValorInformado(10000.01), null);
-  assert.equal(validarValorInformado("abc"), null);
+test("vincula orçamento assinado ao usuário, perfil, coleta e destinos", () => {
+  const segredoAnterior = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = "segredo-efemero-de-teste";
+  const dados = {
+    usuarioId: 7,
+    estabelecimentoId: 12,
+    coleta: { latitude: -22.01, longitude: -47.89 },
+    paradas: [{ cliente_nome: "Teste", cliente_telefone: null, endereco: "Rua Fictícia, São Carlos" }],
+    destinos: [{ latitude: -22.02, longitude: -47.9 }],
+    distanciaKm: 3.2,
+    preco: calcularPreco(3.2, 1),
+  };
+  try {
+    const token = criarTokenCotacao(dados);
+    assert.equal(validarTokenCotacao(token, dados).cotacao.distanciaKm, 3.2);
+    assert.match(
+      validarTokenCotacao(token, {
+        ...dados,
+        paradas: [{ ...dados.paradas[0], endereco: "Outro endereço" }],
+      }).erro,
+      /endereços foram alterados/
+    );
+    assert.match(
+      validarTokenCotacao(token, { ...dados, usuarioId: 8 }).erro,
+      /endereços foram alterados/
+    );
+  } finally {
+    if (segredoAnterior === undefined) {
+      delete process.env.JWT_SECRET;
+    } else {
+      process.env.JWT_SECRET = segredoAnterior;
+    }
+  }
 });
 
 test("normaliza destinos com campos obrigatórios e limite de cinco", () => {
@@ -111,6 +139,18 @@ test("valida relatos de problema e resolução administrativa", () => {
     status: "resolvida",
     resolucao: "Cliente contatado.",
   });
+});
+
+test("valida abertura e resposta de conversas de suporte", () => {
+  assert.deepEqual(validarConversa("  Cobrança  ", "  Preciso de ajuda.  "), {
+    assunto: "Cobrança",
+    mensagem: "Preciso de ajuda.",
+  });
+  assert.match(validarConversa("", "Mensagem").erro, /assunto é obrigatório/);
+  assert.match(validarConversa("x".repeat(121), "Mensagem").erro, /120 caracteres/);
+  assert.deepEqual(validarMensagem("  Olá  "), { mensagem: "Olá" });
+  assert.match(validarMensagem(" ").erro, /obrigatória/);
+  assert.match(validarMensagem("x".repeat(2001)).erro, /2.000 caracteres/);
 });
 
 test("aceita apenas endpoints HTTPS de serviços de push conhecidos", () => {

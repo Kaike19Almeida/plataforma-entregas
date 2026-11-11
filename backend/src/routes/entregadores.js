@@ -2,13 +2,11 @@ const express = require("express");
 const conexao = require("../database");
 const authMiddleware = require("../middlewares/authMiddleware");
 const autorizarTipo = require("../middlewares/autorizarTipo");
-const { lerCoordenada } = require("../utils/localizacao");
+const { distanciaEmKm, lerCoordenada } = require("../utils/localizacao");
 const {
   processarOfertasExpiradasDoEntregador,
   comTransacao,
-  garantirProximaOferta,
 } = require("../services/ofertasEntrega");
-const { notificarEntregador } = require("../services/notificacoesPush");
 
 const router = express.Router();
 const acessoEntregador = [authMiddleware, autorizarTipo("entregador")];
@@ -280,7 +278,7 @@ router.patch("/me/disponibilidade", ...acessoEntregador, async (req, res) => {
 router.get("/ofertas", ...acessoEntregador, async (req, res) => {
   try {
     const [perfis] = await conexao.query(
-      "SELECT id FROM entregadores WHERE usuario_id = ?",
+      "SELECT id, latitude, longitude FROM entregadores WHERE usuario_id = ?",
       [Number(req.usuario.id)]
     );
     if (!perfis.length) {
@@ -322,6 +320,12 @@ router.get("/ofertas", ...acessoEntregador, async (req, res) => {
       }
       for (const oferta of ofertas) {
         oferta.paradas = porEntrega.get(oferta.entrega_id) || [];
+        oferta.distancia_coleta_km = distanciaEmKm(
+          Number(perfis[0].latitude),
+          Number(perfis[0].longitude),
+          Number(oferta.coleta_latitude),
+          Number(oferta.coleta_longitude)
+        );
       }
     }
     return res.json({ ofertas });
@@ -387,8 +391,7 @@ async function responderOferta(req, res, aceitar) {
           "UPDATE ofertas_entrega SET status = 'expirada' WHERE id = ?",
           [ofertaId]
         );
-        const proximaOferta = await garantirProximaOferta(transacao, entregaId);
-        return { erro: "expirada", proximaOferta, entregaId };
+        return { erro: "expirada" };
       }
 
       if (
@@ -407,11 +410,7 @@ async function responderOferta(req, res, aceitar) {
           "UPDATE ofertas_entrega SET status = 'recusada' WHERE id = ?",
           [ofertaId]
         );
-        const proximaOferta = await garantirProximaOferta(
-          transacao,
-          entregaId
-        );
-        return { resultado: "recusada", proximaOferta, entregaId };
+        return { resultado: "recusada" };
       }
 
       const [entregadores] = await transacao.query(
@@ -423,11 +422,7 @@ async function responderOferta(req, res, aceitar) {
           "UPDATE ofertas_entrega SET status = 'expirada' WHERE id = ?",
           [ofertaId]
         );
-        const proximaOferta = await garantirProximaOferta(
-          transacao,
-          entregaId
-        );
-        return { erro: "indisponivel", proximaOferta, entregaId };
+        return { erro: "indisponivel" };
       }
 
       await transacao.query(
@@ -458,16 +453,6 @@ async function responderOferta(req, res, aceitar) {
       return { resultado: "aceita", entregaId };
     });
 
-    if (resultado.proximaOferta) {
-      try {
-        await notificarEntregador(
-          resultado.proximaOferta.entregador_id,
-          resultado.entregaId
-        );
-      } catch (erro) {
-        console.error("Erro ao notificar entregador sobre nova oferta:", erro);
-      }
-    }
     if (resultado.erro === "nao_encontrada") {
       return res.status(404).json({ mensagem: "Oferta não encontrada." });
     }
