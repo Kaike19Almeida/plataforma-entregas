@@ -155,6 +155,7 @@ router.post("/orcamento", ...acesso, async (req, res) => {
       cotacao_token: token,
       distancia_km: rota.distanciaKm,
       quantidade_paradas: destinos.paradas.length,
+      enderecos_aproximados: rota.enderecosAproximados,
       ...preco,
       validade_minutos: 10,
     });

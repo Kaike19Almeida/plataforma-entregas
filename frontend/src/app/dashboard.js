@@ -1531,6 +1531,11 @@ export default function Dashboard({ usuario, perfilInicial, onSair }) {
                     <span>Taxa total: {formatarMoeda(cotacao.valor_total)}</span>
                     <span>80% para o motoboy: {formatarMoeda(cotacao.valor_entregador)}</span>
                     <span>20% ficam com o estabelecimento: {formatarMoeda(cotacao.valor_estabelecimento)}</span>
+                    {cotacao.enderecos_aproximados && (
+                      <strong>
+                        O mapa encontrou apenas uma localização aproximada da rua. Confira o local e a distância antes de confirmar.
+                      </strong>
+                    )}
                     <small>Pagamento direto entre estabelecimento e entregador; a plataforma não recebe nem movimenta valores.</small>
                   </div>
                 )}

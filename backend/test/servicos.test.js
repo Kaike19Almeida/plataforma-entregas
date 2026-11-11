@@ -15,6 +15,10 @@ const {
 const { validarEndpointPush } = require("../src/services/notificacoesPush");
 const { calcularPreco, tarifaPorDistancia } = require("../src/services/precos");
 const { criarTokenCotacao, validarTokenCotacao } = require("../src/services/cotacaoEntrega");
+const {
+  gerarConsultasEndereco,
+  normalizarEnderecoParaBusca,
+} = require("../src/services/rotas");
 
 test("calcula distância geográfica entre dois pontos", () => {
   const distancia = distanciaEmKm(-23.5505, -46.6333, -22.9068, -43.1729);
@@ -107,6 +111,37 @@ test("normaliza destinos com campos obrigatórios e limite de cinco", () => {
     endereco: "Rua 1",
   }))).erro, /1 e 5/);
   assert.match(normalizarParadas([{ cliente_nome: "", endereco: "Rua 1" }]).erro, /nome e endereço/);
+});
+
+test("normaliza abreviações e separadores de endereço para busca de rota", () => {
+  assert.equal(
+    normalizarEnderecoParaBusca("R. Teste, 10 - CentroSão Carlos - SP, 13560-000"),
+    "Rua Teste, 10, Centro, 13560-000, São Carlos, São Paulo, Brasil"
+  );
+  assert.equal(
+    normalizarEnderecoParaBusca("Av. Teste, 20, São Carlos - SP"),
+    "Avenida Teste, 20, São Carlos, São Paulo, Brasil"
+  );
+});
+
+test("tenta consultas de endereço progressivamente mais simples", () => {
+  assert.deepEqual(
+    gerarConsultasEndereco("Rua das Flores, 123, Centro, 13560-000"),
+    [
+      "Rua das Flores, 123, Centro, 13560-000, São Carlos, São Paulo, Brasil",
+      "Rua das Flores, 123, Centro, São Carlos, São Paulo, Brasil",
+      "Rua das Flores, 123, São Carlos, São Paulo, Brasil",
+      "Rua das Flores, São Carlos, São Paulo, Brasil",
+    ]
+  );
+  assert.deepEqual(
+    gerarConsultasEndereco("Rua das Flores 123 - Centro"),
+    [
+      "Rua das Flores 123, Centro, São Carlos, São Paulo, Brasil",
+      "Rua das Flores, 123, São Carlos, São Paulo, Brasil",
+      "Rua das Flores, São Carlos, São Paulo, Brasil",
+    ]
+  );
 });
 
 test("gera códigos de entrega de seis dígitos e valida com hash", () => {
