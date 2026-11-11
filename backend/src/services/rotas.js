@@ -122,7 +122,18 @@ function consultarLocationIQ(url, chaveCache) {
       );
     }
     if (!resposta.ok) {
-      throw new ErroRota("O serviço de mapas está temporariamente indisponível.");
+      console.error(`LocationIQ respondeu com HTTP ${resposta.status}.`);
+      if (resposta.status === 400) {
+        throw new ErroRota(
+          "O LocationIQ recusou os dados da consulta. Confira os endereços e tente novamente."
+        );
+      }
+      if (resposta.status >= 500) {
+        throw new ErroRota("O serviço de mapas está temporariamente indisponível.");
+      }
+      throw new ErroRota(
+        `O serviço de mapas recusou a consulta (HTTP ${resposta.status}). Confira a configuração do LocationIQ no Render.`
+      );
     }
 
     let dados;

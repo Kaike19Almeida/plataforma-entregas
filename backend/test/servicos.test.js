@@ -209,6 +209,38 @@ test("consulta LocationIQ para endereço, coleta e rota sem expor a chave ao cli
   }
 });
 
+test("registra e explica erros HTTP inesperados do LocationIQ", async () => {
+  const chaveAnterior = process.env.LOCATIONIQ_API_KEY;
+  const fetchAnterior = global.fetch;
+  const erroAnterior = console.error;
+  const mensagens = [];
+  process.env.LOCATIONIQ_API_KEY = "chave-de-teste";
+  console.error = (mensagem) => mensagens.push(mensagem);
+  global.fetch = async () => ({
+    ok: false,
+    status: 400,
+    json: async () => ({ error: "invalid query" }),
+  });
+  try {
+    await assert.rejects(
+      calcularRotaEntrega(
+        { latitude: -22.0102, longitude: -47.8902 },
+        ["Rua LocationIQ Erro, 123"]
+      ),
+      (erro) => erro instanceof ErroRota && /recusou os dados/.test(erro.message)
+    );
+    assert.deepEqual(mensagens, ["LocationIQ respondeu com HTTP 400."]);
+  } finally {
+    global.fetch = fetchAnterior;
+    console.error = erroAnterior;
+    if (chaveAnterior === undefined) {
+      delete process.env.LOCATIONIQ_API_KEY;
+    } else {
+      process.env.LOCATIONIQ_API_KEY = chaveAnterior;
+    }
+  }
+});
+
 test("gera códigos de entrega de seis dígitos e valida com hash", () => {
   const codigo = gerarCodigoEntrega();
   const hash = hashCodigoEntrega(codigo);
